@@ -225,8 +225,6 @@ const autoDownloaded = new Set(
     }
   })(),
 );
-let autoPrimed = false; // งานที่เสร็จก่อนเปิดหน้า ไม่ต้องโหลดอัตโนมัติ
-
 function rememberAuto(id) {
   autoDownloaded.add(id);
   // เก็บแค่ 200 รายการล่าสุดพอ — ไฟล์เป็นของชั่วคราวอยู่แล้ว
@@ -248,18 +246,20 @@ function startDownload(job) {
   a.style.display = 'none';
   document.body.append(a);
   a.click();
-  a.remove();
+  // ต้องรอให้เบราว์เซอร์เริ่มโหลดก่อนค่อยถอด <a> — ถ้าถอดทันทีหลัง click()
+  // บางเบราว์เซอร์ยกเลิกดาวน์โหลดให้เลย
+  setTimeout(() => a.remove(), 2000);
 }
 
-/** ยิงดาวน์โหลดให้ทุกงานที่ "เพิ่งเสร็จ" ระหว่างเปิดหน้านี้อยู่ */
+/**
+ * ยิงดาวน์โหลดให้ทุกงานที่ "พร้อมโหลดและยังไม่เคยยิง"
+ * ไม่จำกัดว่าต้องเสร็จตอนเปิดหน้าอยู่ไหม — เพราะคลิปยาวใช้เวลาเป็นนาที
+ * ผู้ใช้มักปิดแท็บ/ล็อกจอไปก่อน แล้วค่อยกลับมาเปิด ⇒ ต้องได้ไฟล์เองตอนนั้น
+ * (ไฟล์มีชีวิตแค่ช่วง TTL อยู่แล้ว · ตัวคุมการยิงซ้ำคือ localStorage)
+ */
 function autoDownloadFinished(jobs) {
-  const ready = jobs.filter((job) => fileState(job) === 'available');
-  if (!autoPrimed) {
-    autoPrimed = true;
-    for (const job of ready) rememberAuto(job.id);
-    return;
-  }
-  for (const job of ready) {
+  for (const job of jobs) {
+    if (fileState(job) !== 'available') continue;
     if (autoDownloaded.has(job.id)) continue;
     rememberAuto(job.id);
     startDownload(job);
