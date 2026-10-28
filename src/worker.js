@@ -15,17 +15,33 @@ const MAX_HEIGHT = new Set(['2160', '1440', '1080', '720', '480', '360']);
 // Node 22+ can do the job and it is already present wherever this app runs —
 // but very old yt-dlp builds don't know the flag, so only pass it when supported.
 const NODE_JS_RUNTIME = Number(process.versions.node.split('.')[0]) >= 22;
+let helpText;
+
+/** `--help` ครั้งเดียวแล้วใช้ร่วมกัน (ฟีเจอร์ใหม่ต้องตรวจว่ามีธงนี้ไหม) */
+function ytdlpHelp() {
+  if (helpText === undefined) {
+    const help = spawnSync(YTDLP, ['--help'], { encoding: 'utf8', windowsHide: true });
+    helpText = `${help.stdout ?? ''}${help.stderr ?? ''}`;
+  }
+  return helpText;
+}
+
 let jsRuntimeSupported;
 
 function useNodeRuntime() {
   if (jsRuntimeSupported === undefined) {
-    jsRuntimeSupported = false;
-    if (NODE_JS_RUNTIME) {
-      const help = spawnSync(YTDLP, ['--help'], { encoding: 'utf8', windowsHide: true });
-      jsRuntimeSupported = `${help.stdout ?? ''}${help.stderr ?? ''}`.includes('--js-runtimes');
-    }
+    jsRuntimeSupported = NODE_JS_RUNTIME && ytdlpHelp().includes('--js-runtimes');
   }
   return jsRuntimeSupported;
+}
+
+let progressTemplateSupported;
+
+function useProgressTemplate() {
+  if (progressTemplateSupported === undefined) {
+    progressTemplateSupported = ytdlpHelp().includes('--progress-template');
+  }
+  return progressTemplateSupported;
 }
 
 export const jobDir = (id) => path.join(TMP_DIR, id);
@@ -42,8 +58,10 @@ export function buildArgs(job) {
     '--retries', '3',
     '--fragment-retries', '10',
     '--concurrent-fragments', '4',
-    '-o', out,
   ];
+  // ตัวเลขดิบจาก yt-dlp: fragment_index/fragment_count (HLS) · downloaded/total (DASH)
+  if (useProgressTemplate()) args.push('--progress-template', PROGRESS_TEMPLATE);
+  args.push('-o', out);
   if (FFMPEG_DIR) args.push('--ffmpeg-location', FFMPEG_DIR);
   if (useNodeRuntime()) args.push('--js-runtimes', 'node');
   // Optional: a cookies.txt exported from a logged-in browser beats YouTube's
@@ -98,31 +116,185 @@ function lastMeaningful(stderr) {
 
 const PROGRESS = /^\[download\]\s+(\d+(?:\.\d+)?)%/;
 const POSTPROCESS = /^\[(ExtractAudio|Merger|VideoConvertor|FixupM3u8)\]/;
+const PROGRESS_TEMPLATE =
+  'download:t2m %(progress.fragment_index)s %(progress.fragment_count)s ' +
+  '%(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s';
+const TEMPLATE_LINE = /^t2m\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*$/;
+const MP3_BYTES_PER_SEC = 30_625; // ~245 kbps (mp3 -q 0) — ใช้เดาขนาดตอนเข้ารหัสเท่านั้น
+// HLS ช่วงแรกยัҶรายงาน total_bytes_estimate เป็น 712 ไบต์ (= เท่ากับ downloaded_bytes)
+// ถ้าเชื่อทันทีจะได้ 100% ตั้งแต่บรรทัดแรก ⇒ ต้องรอให้ตัวเลข“ใหญ่พอที่จะเป็นไฟล์จริง”
+const MIN_TOTAL_BYTES = 1024 * 1024;
+
+const num = (v) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+};
+
+async function readInfo(dir) {
+  try {
+    const name = (await readdir(dir)).find((n) => n.endsWith('.info.json'));
+    if (!name) return null;
+    return JSON.parse(await readFile(path.join(dir, name), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+async function listSizes(dir) {
+  const names = await readdir(dir).catch(() => []);
+  return Promise.all(
+    names.map(async (name) => {
+      const st = await stat(path.join(dir, name)).catch(() => null);
+      return { name, size: st?.isFile() ? Number(st.size) : 0 };
+    }),
+  );
+}
+
+/**
+ * ความคืบหน้าของการโหลด — ใช้ตัวเลขดิบของ yt-dlp เท่านั้น
+ *  - HLS: fragment_index/fragment_count (ของจริง; `_percent_str` ของ HLS เชื่อไม่ได้เลย
+ *    เคยรายงาน 0.4% ทั้งที่โหลดไป 96 MB แล้วกระโดด 100% ตั้งแต่ 13 วินาทีแรก)
+ *  - DASH: downloaded_bytes/total_bytes
+ * วิดีโอ+เสียงเป็นสองสตรีม ⇒ ถ่วงน้ำหนักด้วยไบต์ของสตรีมที่จบแล้ว + สตรีมปัจจุบัน
+ */
+function downloadTracker() {
+  let finishedBytes = 0;
+  let bytes = 0;
+  let prevBytes = 0;
+  let fragIndex = 0;
+  let fragCount = 0;
+  let total = 0;
+  let estimate = 0;
+
+  const next = () => {
+    finishedBytes += bytes;
+    bytes = 0;
+    prevBytes = 0;
+    fragIndex = 0;
+    fragCount = 0;
+    total = 0;
+    estimate = 0;
+  };
+
+  return {
+    next,
+    /** @returns {number} 0..1 ของทั้งงาน */
+    update([, idx, count, down, tot, est]) {
+      const b = num(down);
+      if (b > 0 && b < prevBytes) next(); // สตรีมใหม่เริ่มนับไบต์ใหม่
+      prevBytes = b;
+      bytes = b;
+      fragIndex = num(idx);
+      fragCount = num(count);
+      total = num(tot);
+      estimate = num(est);
+
+      let frac = 0;
+      if (fragCount > 0) frac = fragIndex / fragCount; // HLS: จำนวน fragment ที่จบ = ของจริง
+      else if (total > 0) frac = bytes / total; // DASH: ขนาดจริงจาก Content-Length
+      else if (estimate >= MIN_TOTAL_BYTES && bytes <= estimate) frac = bytes / estimate;
+      frac = Math.min(frac, 1);
+      if (!(frac > 0)) return 0;
+
+      const streamTotal = bytes / frac;
+      const seen = finishedBytes + bytes;
+      const expected = finishedBytes + Math.max(streamTotal, bytes);
+      return expected > 0 ? Math.min(1, seen / expected) : 0;
+    },
+  };
+}
 
 async function processJob(job) {
   const dir = jobDir(job.id);
   await mkdir(dir, { recursive: true });
 
-  let lastPct = 2;
+  // 2–90% ดาวน์โหลด · 90–99% รวม/แปลงไฟล์ · 100% ตอน done (completeJob)
+  const DL_FROM = 2;
+  const DL_TO = 90;
+  const POST_TO = 99;
+
+  let pct = DL_FROM;
   let lastWrite = 0;
+  const report = (next) => {
+    const value = Math.max(pct, Math.min(POST_TO, Math.round(next)));
+    if (value === pct) return;
+    pct = value;
+    const now = Date.now();
+    if (now - lastWrite < 600) return; // เขียน DB ~ไม่เกิน 1.6 ครั้ง/วิ
+    lastWrite = now;
+    updateJob(job.id, { progress: pct }).catch(() => {});
+  };
+
+  const dl = downloadTracker();
+  let phase = 'download';
+  let postName = '';
+  let inputBytes = 0;
+  let clipDuration = 0;
 
   const onLine = (line) => {
-    const m = PROGRESS.exec(line);
-    if (m) {
-      // download is the first ~95%, encoding/merging the last 5%
-      lastPct = Math.min(95, Math.max(lastPct, Math.round(Number(m[1]) * 0.95)));
-      const now = Date.now();
-      if (now - lastWrite > 700) {
-        lastWrite = now;
-        updateJob(job.id, { progress: lastPct }).catch(() => {});
+    const tpl = TEMPLATE_LINE.exec(line);
+    if (tpl) {
+      report(DL_FROM + (DL_TO - DL_FROM) * dl.update(tpl));
+      return;
+    }
+    if (line.startsWith('[download] Destination:')) {
+      dl.next(); // สตรีมถัดไป (วิดีโอ → เสียง)
+      return;
+    }
+    if (!useProgressTemplate()) {
+      const m = PROGRESS.exec(line);
+      if (m) {
+        // ไม่มี template (yt-dlp เก่ามาก): ใช้ % ของมัน แต่เพดานแค่ 90%
+        report(DL_FROM + (DL_TO - DL_FROM) * Math.min(1, Number(m[1]) / 100));
+        return;
       }
-    } else if (POSTPROCESS.test(line)) {
-      lastPct = 96;
-      updateJob(job.id, { progress: lastPct }).catch(() => {});
+    }
+    const post = POSTPROCESS.exec(line);
+    if (post) {
+      phase = 'post';
+      postName = post[1];
+      report(DL_TO);
     }
   };
 
-  await run(buildArgs(job), onLine);
+  // merge/extract ไม่มี progress ให้จาก yt-dlp (มีแต่ started/finished) → วัดจาก
+  // ไฟล์ที่ ffmpeg กำลังเขียน (`<ชื่อ>.temp.<ext>` โตขึ้นจริง) เทียบขนาดที่คาดว่าได้ตอนจบ
+  const ticker = setInterval(async () => {
+    if (phase !== 'post') return;
+    try {
+      const files = await listSizes(dir);
+      if (!inputBytes) {
+        inputBytes = files
+          .filter(
+            (f) =>
+              !f.name.includes('.temp.') &&
+              !f.name.endsWith('.info.json') &&
+              !f.name.endsWith('.ytdl'),
+          )
+          .reduce((sum, f) => sum + f.size, 0);
+        clipDuration = Number((await readInfo(dir))?.duration) || 0;
+      }
+      const written = files
+        .filter((f) => f.name.includes('.temp.'))
+        .reduce((max, f) => Math.max(max, f.size), 0);
+      if (!inputBytes || !written) return;
+      // merge = -c copy ⇒ ขนาดออก ≈ ผลรวมขาเข้า · mp3 = เข้ารหัสใหม่ ⇒ คิดจากความยาวคลิป
+      const expected =
+        postName === 'ExtractAudio' && clipDuration
+          ? Math.max(inputBytes, clipDuration * MP3_BYTES_PER_SEC)
+          : inputBytes;
+      report(DL_TO + (POST_TO - DL_TO) * Math.min(1, written / expected));
+    } catch {
+      /* อ่านโฟลเดอร์ไม่ได้ชั่วคราว — รอรอบถัดไป */
+    }
+  }, 700);
+  ticker.unref?.();
+
+  try {
+    await run(buildArgs(job), onLine);
+  } finally {
+    clearInterval(ticker);
+  }
 
   const files = await readdir(dir);
   const media = [];
