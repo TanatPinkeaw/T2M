@@ -212,11 +212,67 @@ function render(jobs) {
   }
 }
 
+/* ---- ดาวน์โหลดอัตโนมัติเมื่อแปลงเสร็จ ---------------------------------- */
+// จำว่า job ไหนโหลดไปแล้ว (ข้ามการรีเฟรชหน้า) กันไม่ให้โหลดซ้ำทุก 2 วินาที
+const AUTO_KEY = 't2m:auto-downloaded';
+const autoDownloaded = new Set(
+  (() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(AUTO_KEY) ?? '[]');
+      return Array.isArray(saved) ? saved : [];
+    } catch {
+      return [];
+    }
+  })(),
+);
+let autoPrimed = false; // งานที่เสร็จก่อนเปิดหน้า ไม่ต้องโหลดอัตโนมัติ
+
+function rememberAuto(id) {
+  autoDownloaded.add(id);
+  // เก็บแค่ 200 รายการล่าสุดพอ — ไฟล์เป็นของชั่วคราวอยู่แล้ว
+  while (autoDownloaded.size > 200) {
+    autoDownloaded.delete(autoDownloaded.values().next().value);
+  }
+  try {
+    localStorage.setItem(AUTO_KEY, JSON.stringify([...autoDownloaded]));
+  } catch {
+    /* โหมดส่วนตัว/พื้นที่เต็ม — ยังทำงานได้ แค่กันซ้ำข้ามการรีเฟรชไม่ได้ */
+  }
+}
+
+function startDownload(job) {
+  const a = document.createElement('a');
+  a.href = `/api/jobs/${job.id}/file`;
+  a.download = ''; // ใช้ชื่อไฟล์จาก Content-Disposition
+  a.rel = 'noopener';
+  a.style.display = 'none';
+  document.body.append(a);
+  a.click();
+  a.remove();
+}
+
+/** ยิงดาวน์โหลดให้ทุกงานที่ "เพิ่งเสร็จ" ระหว่างเปิดหน้านี้อยู่ */
+function autoDownloadFinished(jobs) {
+  const ready = jobs.filter((job) => fileState(job) === 'available');
+  if (!autoPrimed) {
+    autoPrimed = true;
+    for (const job of ready) rememberAuto(job.id);
+    return;
+  }
+  for (const job of ready) {
+    if (autoDownloaded.has(job.id)) continue;
+    rememberAuto(job.id);
+    startDownload(job);
+  }
+}
+
 async function refresh() {
   try {
     const res = await fetch('/api/jobs');
     if (!res.ok) return;
-    render(await res.json());
+    const jobs = await res.json();
+    render(jobs);
+    autoDownloadFinished(jobs);
   } catch {
     /* server restarting — try again on next tick */
   }
