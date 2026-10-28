@@ -64,6 +64,10 @@ function fileExpired(job) {
 }
 
 const activeDownloads = new Map(); // job id → open response count
+// Jobs whose file was fully flushed at least once (per-job, not per-response):
+// if two people download the same job and one hangs up, the one that finished
+// still counts as delivered.
+const completedDownloads = new Set();
 
 async function dropFile(id, { delivered = false } = {}) {
   await rm(jobDir(id), { recursive: true, force: true }).catch(() => {});
@@ -122,6 +126,9 @@ app.get('/api/jobs/:id/file', async (req, res, next) => {
     const id = job.id;
     const filePath = path.join(jobDir(id), job.file_name);
     activeDownloads.set(id, (activeDownloads.get(id) ?? 0) + 1);
+    // 'finish' = every byte was handed to the socket; an aborted client never
+    // gets here (only 'close'), which is how we tell a real delivery apart.
+    res.on('finish', () => completedDownloads.add(id));
 
     let released = false;
     const release = () => {
@@ -133,7 +140,10 @@ app.get('/api/jobs/:id/file', async (req, res, next) => {
         return;
       }
       activeDownloads.delete(id);
-      // Download finished (or the client hung up): the file has served its purpose.
+      // Delete only after the whole file actually went out. A dropped
+      // connection (wi-fi blip, browser cancel, screen lock) leaves the file on
+      // disk so the user can retry; the TTL sweeper still cleans it up later.
+      if (!completedDownloads.delete(id)) return;
       setTimeout(() => {
         dropFile(id, { delivered: true }).catch(() => {});
       }, DELETE_DELAY_MS).unref?.();
