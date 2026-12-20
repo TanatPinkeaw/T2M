@@ -123,7 +123,13 @@ async function dropFile(id, { delivered = false } = {}) {
 
 const app = express();
 app.use(express.json({ limit: '16kb' }));
-app.use(express.static(PUBLIC_DIR, { extensions: ['html'] }));
+app.use(
+  express.static(PUBLIC_DIR, {
+    extensions: ['html'],
+    // Always revalidate: otherwise a deploy can leave browsers on old CSS/JS for hours.
+    setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache'),
+  }),
+);
 
 app.get('/api/jobs', async (_req, res, next) => {
   try {
