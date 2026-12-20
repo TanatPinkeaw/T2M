@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -38,6 +38,28 @@ const MAX_QUEUE = Math.max(0, Number(process.env.MAX_QUEUE ?? 30));
 const RATE_LIMIT_MAX = Math.max(0, Number(process.env.JOB_RATE_LIMIT ?? 20));
 const RATE_LIMIT_WINDOW_MS = Math.max(1, Number(process.env.JOB_RATE_WINDOW_MIN ?? 10)) * 60_000;
 const rateBuckets = new Map(); // ip → timestamps of accepted jobs
+
+// Per-browser identity without accounts: a random secret cookie. Jobs store
+// only its SHA-256, so two people using the site at the same time never see
+// each other's jobs, titles, thumbnails or files.
+const CLIENT_COOKIE = 't2m_client';
+const CLIENT_COOKIE_MAX_AGE = 400 * 24 * 60 * 60; // seconds (browser maximum)
+const CLIENT_ID_RE = /^[A-Za-z0-9_-]{32,64}$/;
+
+function readCookie(req, name) {
+  const header = req.headers.cookie;
+  if (typeof header !== 'string') return null;
+  for (const part of header.split(';')) {
+    const i = part.indexOf('=');
+    if (i < 0) continue;
+    if (part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return null;
+}
+
+function ownerFromRequest(req) {
+  return createHash('sha256').update(req.clientId).digest('hex');
+}
 
 function clientIp(req) {
   const cf = req.headers['cf-connecting-ip'];
@@ -122,7 +144,25 @@ async function dropFile(id, { delivered = false } = {}) {
 }
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '16kb' }));
+
+// Every API request gets a browser identity: reuse a valid cookie or issue one.
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  let clientId = readCookie(req, CLIENT_COOKIE);
+  if (!CLIENT_ID_RE.test(clientId ?? '')) {
+    clientId = randomBytes(24).toString('base64url');
+    const secure = req.secure || req.headers['x-forwarded-proto'] === 'https';
+    res.append(
+      'Set-Cookie',
+      `${CLIENT_COOKIE}=${clientId}; Path=/; Max-Age=${CLIENT_COOKIE_MAX_AGE}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`,
+    );
+  }
+  req.clientId = clientId;
+  req.owner = ownerFromRequest(req);
+  next();
+});
 app.use(
   express.static(PUBLIC_DIR, {
     extensions: ['html'],
@@ -131,9 +171,9 @@ app.use(
   }),
 );
 
-app.get('/api/jobs', async (_req, res, next) => {
+app.get('/api/jobs', async (req, res, next) => {
   try {
-    res.json(await listJobs());
+    res.json(await listJobs(req.owner));
   } catch (err) {
     next(err);
   }
@@ -141,7 +181,7 @@ app.get('/api/jobs', async (_req, res, next) => {
 
 app.get('/api/jobs/:id', async (req, res, next) => {
   try {
-    const job = await getJob(req.params.id);
+    const job = await getJob(req.params.id, req.owner);
     if (!job) return res.status(404).json({ error: 'not found' });
     const { file_name: _name, ...pub } = job;
     res.json(pub);
@@ -163,7 +203,7 @@ app.post('/api/jobs', async (req, res, next) => {
     const sourceUrl = url.toString();
 
     // Asking again for the same thing that is already waiting/running is free.
-    const duplicate = await findActiveDuplicate({ url: sourceUrl, format, quality });
+    const duplicate = await findActiveDuplicate({ url: sourceUrl, format, quality, owner: req.owner });
     if (duplicate) return res.status(200).json(duplicate);
 
     if (MAX_QUEUE > 0 && (await countActiveJobs()) >= MAX_QUEUE) {
@@ -175,7 +215,7 @@ app.post('/api/jobs', async (req, res, next) => {
       return res.status(429).json({ error: `ส่งงานบ่อยเกินไป — ลองใหม่ในอีก ${wait} วินาที` });
     }
 
-    const job = await createJob({ id: randomUUID(), url: sourceUrl, format, quality });
+    const job = await createJob({ id: randomUUID(), url: sourceUrl, format, quality, owner: req.owner });
     res.status(201).json(job);
   } catch (err) {
     next(err);
@@ -184,7 +224,7 @@ app.post('/api/jobs', async (req, res, next) => {
 
 app.get('/api/jobs/:id/file', async (req, res, next) => {
   try {
-    const job = await getJob(req.params.id);
+    const job = await getJob(req.params.id, req.owner);
     if (!job) return res.status(404).json({ error: 'not found' });
     if (job.status !== 'done') return res.status(409).json({ error: 'ไฟล์ยังไม่พร้อม' });
     if (fileExpired(job)) {
@@ -247,7 +287,7 @@ app.get('/api/jobs/:id/file', async (req, res, next) => {
 
 app.delete('/api/jobs/:id', async (req, res, next) => {
   try {
-    const job = await getJob(req.params.id);
+    const job = await getJob(req.params.id, req.owner);
     if (!job) return res.status(404).json({ error: 'not found' });
     await removeJob(req.params.id);
     // A running job keeps downloading unless its process is killed too.

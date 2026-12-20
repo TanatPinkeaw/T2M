@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, readdir, readFile, rm, stat, statfs } from 'node:fs/promises';
 import path from 'node:path';
-import { claimNextJob, completeJob, getJob, updateJob } from './db.js';
+import { claimNextJob, completeJob, getJobById, updateJob } from './db.js';
 
 const YTDLP = process.env.YTDLP_PATH ?? 'yt-dlp';
 const FFMPEG_DIR = process.env.FFMPEG_PATH ?? '';
@@ -511,7 +511,7 @@ function startLoop(intervalMs) {
         try {
           await processJob(job);
         } catch (err) {
-          const fresh = await getJob(job.id).catch(() => null);
+          const fresh = await getJobById(job.id).catch(() => null);
           // Deleted while it was running → just drop the leftovers.
           if (fresh) {
             await updateJob(job.id, {

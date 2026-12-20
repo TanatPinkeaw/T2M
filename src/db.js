@@ -58,14 +58,18 @@ async function migrate() {
   `);
   // Files are transient now: the name lives in the row, the path is derived
   // from the job id, and `expires_at` is NULL once the file is gone.
+  // `owner` is a SHA-256 of the browser's secret cookie — a job is visible
+  // only to the browser that submitted it.
   await q(`
     ALTER TABLE jobs
       ADD COLUMN IF NOT EXISTS file_name    text,
       ADD COLUMN IF NOT EXISTS expires_at   timestamptz,
-      ADD COLUMN IF NOT EXISTS delivered_at timestamptz;
+      ADD COLUMN IF NOT EXISTS delivered_at timestamptz,
+      ADD COLUMN IF NOT EXISTS owner        text;
   `);
   await q(`CREATE INDEX IF NOT EXISTS jobs_queue_idx ON jobs (status, created_at);`);
   await q(`CREATE INDEX IF NOT EXISTS jobs_expiry_idx ON jobs (expires_at) WHERE expires_at IS NOT NULL;`);
+  await q(`CREATE INDEX IF NOT EXISTS jobs_owner_idx ON jobs (owner, created_at DESC);`);
 }
 
 export function q(text, params) {
@@ -77,10 +81,10 @@ export const COLUMNS = `id, url, format, quality, status, progress, title, durat
   thumbnail, file_size AS "fileSize", error, expires_at AS "expiresAt",
   delivered_at AS "deliveredAt", created_at AS "createdAt"`;
 
-export async function createJob({ id, url, format, quality }) {
+export async function createJob({ id, url, format, quality, owner }) {
   const { rows } = await q(
-    `INSERT INTO jobs (id, url, format, quality) VALUES ($1, $2, $3, $4) RETURNING ${COLUMNS}`,
-    [id, url, format, quality],
+    `INSERT INTO jobs (id, url, format, quality, owner) VALUES ($1, $2, $3, $4, $5) RETURNING ${COLUMNS}`,
+    [id, url, format, quality, owner],
   );
   return rows[0];
 }
@@ -93,27 +97,38 @@ export async function countActiveJobs() {
   return Number(rows[0]?.n ?? 0);
 }
 
-/** Same source + format + quality already queued/running, if any. */
-export async function findActiveDuplicate({ url, format, quality }) {
+/** Same owner's job with the same source + format + quality already queued/running. */
+export async function findActiveDuplicate({ url, format, quality, owner }) {
   const { rows } = await q(
     `SELECT ${COLUMNS} FROM jobs
-      WHERE url = $1 AND format = $2 AND quality = $3
+      WHERE url = $1 AND format = $2 AND quality = $3 AND owner = $4
         AND status IN ('queued', 'processing')
       ORDER BY created_at LIMIT 1`,
-    [url, format, quality],
+    [url, format, quality, owner],
   );
   return rows[0] ?? null;
 }
 
-export async function listJobs(limit = 100) {
+/** Only the jobs submitted by this browser. */
+export async function listJobs(owner, limit = 100) {
   const { rows } = await q(
-    `SELECT ${COLUMNS} FROM jobs ORDER BY created_at DESC LIMIT $1`,
-    [limit],
+    `SELECT ${COLUMNS} FROM jobs WHERE owner = $1 ORDER BY created_at DESC LIMIT $2`,
+    [owner, limit],
   );
   return rows;
 }
 
-export async function getJob(id) {
+/** Scoped lookup: another browser's job id behaves the same as an unknown id. */
+export async function getJob(id, owner) {
+  const { rows } = await q(
+    `SELECT ${COLUMNS}, file_name FROM jobs WHERE id = $1 AND owner = $2`,
+    [id, owner],
+  );
+  return rows[0] ?? null;
+}
+
+/** Worker-side lookup; ignores the owner so any worker can finish any job. */
+export async function getJobById(id) {
   const { rows } = await q(`SELECT ${COLUMNS}, file_name FROM jobs WHERE id = $1`, [id]);
   return rows[0] ?? null;
 }

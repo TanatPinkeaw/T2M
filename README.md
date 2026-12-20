@@ -87,15 +87,17 @@ installed. To use a real server instead:
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET | `/api/jobs` | 100 most recent jobs |
+| GET | `/api/jobs` | The caller's 100 most recent jobs |
 | POST | `/api/jobs` | `{ "url": "...", "format": "mp3" \| "mp4", "quality": "1080" }` |
 | GET | `/api/jobs/:id` | One job's status (used for polling) |
 | GET | `/api/jobs/:id/file` | Download the file — `409` if not ready, `410` if expired/deleted |
 | DELETE | `/api/jobs/:id` | Delete the job and its file |
 
+**Per-browser isolation.** The first API request sets an `HttpOnly` cookie (`t2m_client`, random 192-bit value). Every job stores a SHA-256 of that value as its owner, and each route only sees jobs owned by the caller: `/api/jobs` lists only your jobs, and another browser that guesses a job id gets `404` for the status, the file and delete. Clearing cookies or using another browser hides the old jobs (they are still cleaned up by TTL). Rows created before this feature (no owner) are not shown to any browser.
+
 ## Notes and limits
 
-- **No authentication.** Run it on a LAN or VPN, or behind an authenticating reverse proxy
+- **No accounts.** Jobs are isolated per browser by a secret cookie, not by login. Run it on a LAN or VPN, or behind an authenticating reverse proxy
   (Caddy `basicauth`, Authelia, Cloudflare Access…). Do not expose it to the internet as is.
 - Accepts any `http(s)` URL that yt-dlp supports, not just YouTube, and rejects LAN/private
   addresses as a basic SSRF guard.
@@ -209,6 +211,8 @@ DB_DRIVER=pglite TMP_DIR=./tmp npm start   # Postgres แบบ embedded (PGlite
 | GET    | `/api/jobs/:id/file`  | ดาวน์โหลดไฟล์ (409 ถ้ายังไม่เสร็จ, 410 ถ้าหมดอายุ/ถูกลบแล้ว) |
 | DELETE | `/api/jobs/:id`       | ลบทั้งงานและไฟล์                                   |
 
+**แยกงานตามเบราว์เซอร์:** คำขอ API ครั้งแรกจะได้คุกกี้ `t2m_client` (ค่าสุ่ม 192 บิต, `HttpOnly`) ระบบเก็บแค่ SHA-256 ของค่านั้นไว้กับงานแต่ละรายการ ⇒ `/api/jobs` เห็นแค่งานของตัวเอง และเบราว์เซอร์อื่นที่เดา id ได้จะได้ `404` ทั้งตอนดูสถานะ ดาวน์โหลด และลบ ถ้าลบคุกกี้/เปลี่ยนเบราว์เซอร์ รายการเก่าจะหายไป (ไฟล์ยังถูกลบตาม TTL) ส่วนงานเก่าก่อนมีฟีเจอร์นี้ (ไม่มีเจ้าของ) จะไม่แสดงกับใคร
+
 ### Environment variables
 
 | ตัวแปร           | ค่าเริ่มต้น                                  | หมายเหตุ                          |
@@ -234,7 +238,7 @@ DB_DRIVER=pglite TMP_DIR=./tmp npm start   # Postgres แบบ embedded (PGlite
 
 ### ข้อควรรู้
 
-- **ไม่มีระบบ login** — ใช้ใน LAN/VPN เท่านั้น ถ้าจะเปิดออกอินเทอร์เน็ตให้วางไว้หลัง reverse proxy ที่มี auth (Caddy `basicauth`, Authelia, Cloudflare Access ฯลฯ)
+- **ไม่มีบัญชี/login** — แยกงานตามเบราว์เซอร์ด้วยคุกกี้ลับ · ใช้ใน LAN/VPN เท่านั้น ถ้าจะเปิดออกอินเทอร์เน็ตให้วางไว้หลัง reverse proxy ที่มี auth (Caddy `basicauth`, Authelia, Cloudflare Access ฯลฯ)
 - ลิงก์ที่รับเข้าเป็น http/https และปฏิเสธ IP ในวง LAN (กัน SSRF) — รองรับทุกเว็บที่ yt-dlp รองรับ ไม่ใช่แค่ YouTube
 - **ไม่มีไฟล์ค้าง**: หลังดาวน์โหลดจบ (หน่วง 2 วินาทีกันเน็ตช้า) ไฟล์จะถูกลบ, ที่เหลือถูกเก็บกวาดด้วย TTL ทุก 60 วินาที; ประวัติงาน (ชื่อ/ขนาด/สถานะ) ยังอยู่ใน Postgres
 - ถ้าอยากเก็บไฟล์ไว้ดูย้อนหลังเป็นครั้งคราว จะต้องเพิ่มธง “เก็บไว้” ต่อ job (ยังไม่ได้ทำในเวอร์ชันนี้)
