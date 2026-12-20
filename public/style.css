@@ -246,11 +246,11 @@ label > span,
 legend {
   display: block;
   margin-bottom: 7px;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.18em;
-  text-transform: uppercase;
-  color: #ffa6d8;
+  font-family: var(--font-thai);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: #ffb0dd;
 }
 
 input[type='url'] {
@@ -394,7 +394,8 @@ button#submit:disabled {
 .hint {
   min-height: 0;
   margin: 0;
-  font-size: 13px;
+  font-size: 13.5px;
+  line-height: 1.55;
 }
 
 .hint:not(:empty) {
@@ -412,8 +413,8 @@ button#submit:disabled {
   align-items: center;
   gap: 8px;
   margin-top: 16px;
-  font-family: var(--font-mono);
-  font-size: 12px;
+  font-family: var(--font-thai);
+  font-size: 13px;
   color: var(--muted);
   cursor: pointer;
   user-select: none;
@@ -429,10 +430,10 @@ button#submit:disabled {
 
 .note {
   margin: 16px 0 0;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.04em;
-  color: var(--dim);
+  font-family: var(--font-thai);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #bda9e4;
 }
 
 /* ---------- queue: mission list ---------- */
@@ -549,9 +550,10 @@ ul#list {
   grid-column: 1;
   display: flex;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 4px 12px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 11.5px;
+  line-height: 1.55;
   color: var(--muted);
 }
 
@@ -713,10 +715,9 @@ ul#list {
 
 .credit {
   margin: 44px 0 0;
-  font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  color: rgba(201, 184, 230, 0.55);
+  font-family: var(--font-thai);
+  font-size: 11px;
+  color: rgba(201, 184, 230, 0.6);
   text-align: center;
 }
 
@@ -797,8 +798,8 @@ ul#list {
   }
 
   .postcard img {
-    aspect-ratio: 16 / 7;
-    object-position: 50% 68%;
+    aspect-ratio: 16 / 8;
+    object-position: 50% 70%;
     border-radius: 10px;
   }
 
@@ -811,16 +812,36 @@ ul#list {
     width: 100%;
   }
 
+  /* give the title and meta the full width, actions move to their own row */
+  .job,
   .job.has-thumb {
-    grid-template-columns: 72px 1fr auto;
+    grid-template-columns: 72px 1fr;
+    gap: 4px 12px;
+    padding: 12px 14px 14px 22px;
   }
 
-  .job .thumb {
+  .job:not(.has-thumb) {
+    grid-template-columns: 1fr;
+  }
+
+  .job:not(.has-thumb) .title,
+  .job:not(.has-thumb) .meta {
+    grid-column: 1 / -1;
+  }
+
+  .job.has-thumb .thumb {
     width: 72px;
   }
 
-  .job .actions {
-    flex-direction: column;
-    align-items: flex-end;
+  .job .actions,
+  .job.has-thumb .actions {
+    grid-row: 3;
+    grid-column: 1 / -1;
+    flex-wrap: wrap;
+    margin-top: 4px;
+  }
+
+  .job .actions .pill {
+    margin-right: auto;
   }
 }
