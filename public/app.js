@@ -8,8 +8,31 @@ const list = document.getElementById('list');
 const empty = document.getElementById('empty');
 const count = document.getElementById('count');
 const autoDlInput = document.getElementById('autoDl');
+const startInput = document.getElementById('start');
+const endInput = document.getElementById('end');
 
 const state = new Map(); // job id → last known job
+
+/** "90" | "1:30" | "01:02:03" → seconds; undefined when empty, null when invalid. */
+function parseTime(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(s)) return Math.round(Number(s));
+  const m = /^(?:(\d+):)?(\d{1,2}):(\d{1,2})$/.exec(s);
+  if (!m) return null;
+  const min = Number(m[2]);
+  const sec = Number(m[3]);
+  if (min >= 60 || sec >= 60) return null;
+  return (m[1] ? Number(m[1]) * 3600 : 0) + min * 60 + sec;
+}
+
+const fmtClock = (s) => {
+  const n = Math.max(0, Math.round(Number(s) || 0));
+  const h = Math.floor(n / 3600);
+  const m = Math.floor((n % 3600) / 60);
+  const r = n % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}` : `${m}:${String(r).padStart(2, '0')}`;
+};
 
 const fmtDuration = (s) =>
   s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : '';
@@ -47,14 +70,32 @@ form.addEventListener('submit', async (e) => {
   e.preventDefault();
   hint.textContent = '';
   const format = form.querySelector('input[name="format"]:checked').value;
+  const start = parseTime(startInput.value);
+  const end = parseTime(endInput.value);
+  if (start === null || end === null) {
+    hint.textContent = 'ช่วงเวลาไม่ถูกต้อง — ใช้รูปแบบ m:ss (เช่น 0:30) หรือ h:mm:ss';
+    return;
+  }
+  if (end !== undefined && end < 1) {
+    hint.textContent = 'เวลาจบต้องมากกว่า 0';
+    return;
+  }
+  if (start !== undefined && end !== undefined && end <= start) {
+    hint.textContent = 'เวลาจบต้องมากกว่าเวลาเริ่ม';
+    return;
+  }
   submitBtn.disabled = true;
   try {
     await createJob({
       url: urlInput.value.trim(),
       format,
       quality: format === 'mp4' ? qualitySelect.value : undefined,
+      start,
+      end,
     });
     urlInput.value = '';
+    startInput.value = '';
+    endInput.value = '';
     await refresh();
   } catch (err) {
     hint.textContent = err.message;
@@ -70,7 +111,13 @@ list.addEventListener('click', async (e) => {
     if (!job) return;
     again.disabled = true;
     try {
-      await createJob({ url: job.url, format: job.format, quality: job.quality });
+      await createJob({
+        url: job.url,
+        format: job.format,
+        quality: job.quality,
+        start: job.start ?? undefined,
+        end: job.end ?? undefined,
+      });
       await refresh();
     } catch (err) {
       hint.textContent = err.message;
@@ -92,6 +139,9 @@ let firstRender = true;
 function metaBits(job, file) {
   const bits = [job.format.toUpperCase()];
   if (job.format === 'mp4') bits.push(`${job.quality}p`);
+  if (job.start != null || job.end != null) {
+    bits.push(`✂ ${fmtClock(job.start ?? 0)}–${job.end != null ? fmtClock(job.end) : 'จบ'}`);
+  }
   if (job.duration) bits.push(fmtDuration(job.duration));
   if (job.fileSize) bits.push(fmtSize(job.fileSize));
   if (file === 'available') {

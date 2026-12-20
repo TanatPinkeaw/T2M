@@ -132,8 +132,36 @@ function checkCancelled(id) {
   if (cancelledJobs.has(id)) throw new Error('ยกเลิกแล้ว');
 }
 
+function fmtTime(sec) {
+  const s = Math.max(0, Math.round(Number(sec) || 0));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}` : `${m}:${String(r).padStart(2, '0')}`;
+}
+
+/**
+ * Requested clip range, clamped to the source duration when it is known.
+ * Returns null when the job converts the whole video.
+ */
+function trimWindow(job, info) {
+  if (job.start == null && job.end == null) return null;
+  const src = Number(info?.duration);
+  const srcKnown = Number.isFinite(src) && src > 0;
+  const start = Math.max(0, job.start ?? 0);
+  if (srcKnown && start >= src) {
+    throw new Error(`เวลาเริ่ม ${fmtTime(start)} เกินความยาวคลิป (~${fmtTime(src)})`);
+  }
+  let end = job.end ?? (srcKnown ? src : null);
+  if (end != null && srcKnown) end = Math.min(end, src);
+  if (end != null && end <= start) {
+    throw new Error(`ช่วงเวลา ${fmtTime(start)}–${fmtTime(end)} ไม่มีความยาวเหลือ`);
+  }
+  return { start, end, length: end != null ? end - start : null };
+}
+
 /** Build the yt-dlp arguments for one job. Audio → MP3, video → MP4. */
-export function buildArgs(job, client) {
+export function buildArgs(job, client, range) {
   const out = path.join(jobDir(job.id), '%(title).120B.%(ext)s');
   const args = [
     '--no-playlist',
@@ -154,6 +182,11 @@ export function buildArgs(job, client) {
   // "Sign in to confirm you're not a bot" blocks on server IPs.
   if (process.env.YTDLP_COOKIES) args.push('--cookies', process.env.YTDLP_COOKIES);
   args.push(...extractorArgsFor(client));
+  // Only the requested section is downloaded; re-encode at the cuts so the
+  // start time is exact instead of landing on the previous keyframe.
+  if (range) {
+    args.push('--download-sections', `*${range.start}-${range.end}`, '--force-keyframes-at-cuts');
+  }
 
   if (job.format === 'mp3') {
     args.push('-x', '--audio-format', 'mp3', '--audio-quality', '0');
@@ -231,15 +264,28 @@ async function ensureDiskSpace(needBytes = 0) {
 function checkLimits(info, job) {
   const live = info?.is_live === true || info?.live_status === 'is_live' || info?.live_status === 'is_upcoming';
   if (live) throw new Error('ไม่รองรับไลฟ์สด — รอให้จบก่อนแล้วค่อยแปลง');
-  const duration = Number(info?.duration);
+  const range = trimWindow(job, info);
+  const sourceDuration = Number(info?.duration);
+  // With a trim range the caps apply to the selected part, not the whole source.
+  const duration = range ? range.length : sourceDuration;
   if (MAX_DURATION_MIN > 0 && Number.isFinite(duration) && duration > MAX_DURATION_MIN * 60) {
-    throw new Error(`คลิปยาว ~${Math.max(1, Math.ceil(duration / 60))} นาที เกินเพดาน ${MAX_DURATION_MIN} นาที`);
+    const label = range ? 'ช่วงเวลาที่เลือกยาว' : 'คลิปยาว';
+    throw new Error(`${label} ~${Math.max(1, Math.ceil(duration / 60))} นาที เกินเพดาน ${MAX_DURATION_MIN} นาที`);
   }
-  const approx = Number(info?.filesize_approx) || 0;
+  let approx = Number(info?.filesize_approx) || 0;
+  if (
+    approx > 0 &&
+    range &&
+    range.length != null &&
+    Number.isFinite(sourceDuration) &&
+    sourceDuration > 0
+  ) {
+    approx = approx * (range.length / sourceDuration);
+  }
   if (job.format === 'mp4' && MAX_FILE_SIZE_MB > 0 && approx > MAX_FILE_SIZE_MB * 1024 * 1024) {
     throw new Error(`ไฟล์คาดว่าจะใหญ่ ~${toMB(approx)} MB เกินเพดาน ${MAX_FILE_SIZE_MB} MB`);
   }
-  return { approx };
+  return { approx, range };
 }
 
 function lastMeaningful(stderr) {
@@ -357,7 +403,10 @@ async function processJob(job) {
   } catch {
     /* limits still apply after the download via info.json and the file size */
   }
-  const { approx } = checkLimits(probeInfo, job);
+  const { approx, range } = checkLimits(probeInfo, job);
+  if (range && range.end == null) {
+    throw new Error('อ่านความยาวคลิปไม่ได้ จึงตัดช่วงเวลาแบบไม่ระบุเวลาจบไม่ได้');
+  }
   if (approx > 0) await ensureDiskSpace(approx);
   await mkdir(dir, { recursive: true });
 
@@ -445,7 +494,7 @@ async function processJob(job) {
 
   try {
     checkCancelled(job.id);
-    await runYoutubeAware(job, (c) => buildArgs(job, c), { onLine }, probed.client);
+    await runYoutubeAware(job, (c) => buildArgs(job, c, range), { onLine }, probed.client);
   } finally {
     clearInterval(ticker);
   }
@@ -483,13 +532,15 @@ async function processJob(job) {
   if (MAX_FILE_SIZE_MB > 0 && file.size > MAX_FILE_SIZE_MB * 1024 * 1024) {
     throw new Error(`ไฟล์ใหญ่ ${toMB(file.size)} MB เกินเพดาน ${MAX_FILE_SIZE_MB} MB`);
   }
-  if (MAX_DURATION_MIN > 0 && duration && duration > MAX_DURATION_MIN * 60) {
-    throw new Error(`คลิปยาว ~${Math.max(1, Math.ceil(duration / 60))} นาที เกินเพดาน ${MAX_DURATION_MIN} นาที`);
+  const outDuration = range?.length != null ? Math.round(range.length) : duration;
+  if (MAX_DURATION_MIN > 0 && outDuration && outDuration > MAX_DURATION_MIN * 60) {
+    const label = range ? 'ช่วงเวลาที่เลือกยาว' : 'คลิปยาว';
+    throw new Error(`${label} ~${Math.max(1, Math.ceil(outDuration / 60))} นาที เกินเพดาน ${MAX_DURATION_MIN} นาที`);
   }
 
   await completeJob(job.id, {
     title,
-    duration,
+    duration: outDuration,
     thumbnail,
     fileName: path.basename(file.full),
     fileSize: file.size,

@@ -275,6 +275,47 @@ input[type='url']:focus {
   box-shadow: 0 0 0 4px rgba(34, 227, 214, 0.16), 0 0 24px rgba(34, 227, 214, 0.22);
 }
 
+.trim {
+  display: block;
+  margin-top: 16px;
+}
+
+.trim-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.trim input {
+  flex: 1 1 150px;
+  min-width: 0;
+  padding: 11px 13px;
+  background: rgba(7, 3, 22, 0.72);
+  border: 2px solid var(--line);
+  border-radius: 10px;
+  color: #ffffff;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.trim input::placeholder {
+  color: #8a78b0;
+}
+
+.trim input:focus {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 4px rgba(34, 227, 214, 0.16), 0 0 24px rgba(34, 227, 214, 0.22);
+}
+
+.trim-sep {
+  font-family: var(--font-thai);
+  font-size: 13px;
+  color: var(--muted);
+}
+
 .controls {
   display: flex;
   flex-wrap: wrap;

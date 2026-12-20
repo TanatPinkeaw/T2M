@@ -88,10 +88,12 @@ installed. To use a real server instead:
 | Method | Path | Description |
 | ------ | ---- | ----------- |
 | GET | `/api/jobs` | The caller's 100 most recent jobs |
-| POST | `/api/jobs` | `{ "url": "...", "format": "mp3" \| "mp4", "quality": "1080" }` |
+| POST | `/api/jobs` | `{ "url": "...", "format": "mp3" \| "mp4", "quality": "1080", "start": "0:30", "end": "1:45" }` — `start`/`end` are optional (seconds or `mm:ss` / `hh:mm:ss`) |
 | GET | `/api/jobs/:id` | One job's status (used for polling) |
 | GET | `/api/jobs/:id/file` | Download the file — `409` if not ready, `410` if expired/deleted |
 | DELETE | `/api/jobs/:id` | Delete the job and its file |
+
+**Clip trimming.** Optional `start` and `end` limit the conversion to one part of the video (seconds, `mm:ss` or `hh:mm:ss`; leave `end` empty to go to the end of the clip). yt-dlp downloads only that section (`--download-sections` with `--force-keyframes-at-cuts`, so cuts are exact). The duration and size caps apply to the selected range, not the whole source video. A trimmed job shows its range (`✂ 0:30–1:45`) in the list.
 
 **Per-browser isolation.** The first API request sets an `HttpOnly` cookie (`t2m_client`, random 192-bit value). Every job stores a SHA-256 of that value as its owner, and each route only sees jobs owned by the caller: `/api/jobs` lists only your jobs, and another browser that guesses a job id gets `404` for the status, the file and delete. Clearing cookies or using another browser hides the old jobs (they are still cleaned up by TTL). Rows created before this feature (no owner) are not shown to any browser.
 
@@ -206,10 +208,12 @@ DB_DRIVER=pglite TMP_DIR=./tmp npm start   # Postgres แบบ embedded (PGlite
 | Method | Path                  | ทำอะไร                                            |
 | ------ | --------------------- | ------------------------------------------------- |
 | GET    | `/api/jobs`           | รายการงานล่าสุด 100 รายการ                        |
-| POST   | `/api/jobs`           | `{ "url": "...", "format": "mp3" \| "mp4", "quality": "1080" }` |
+| POST   | `/api/jobs`           | `{ "url": "...", "format": "mp3" \| "mp4", "quality": "1080", "start": "0:30", "end": "1:45" }` — `start`/`end` ไม่บังคับ (วินาที หรือ `mm:ss` / `hh:mm:ss`) |
 | GET    | `/api/jobs/:id`       | สถานะงานเดียว (ใช้ poll)                          |
 | GET    | `/api/jobs/:id/file`  | ดาวน์โหลดไฟล์ (409 ถ้ายังไม่เสร็จ, 410 ถ้าหมดอายุ/ถูกลบแล้ว) |
 | DELETE | `/api/jobs/:id`       | ลบทั้งงานและไฟล์                                   |
+
+**ตัดช่วงเวลาคลิป:** ใส่ `start` และ/หรือ `end` เพื่อแปลงแค่ช่วงที่เลือก (วินาที, `mm:ss` หรือ `hh:mm:ss`; เว้น `end` ว่าง = ถึงจบคลิป) worker ส่ง `--download-sections` พร้อม `--force-keyframes-at-cuts` ให้ yt-dlp ⇒ ดาวน์โหลดเฉพาะช่วงนั้นและจุดตัดแม่นยำ · เพดานความยาว/ขนาดไฟล์คิดจากช่วงที่เลือก ไม่ใช่ความยาวคลิปเต็ม · รายการงานแสดงช่วงเป็น `✂ 0:30–1:45`
 
 **แยกงานตามเบราว์เซอร์:** คำขอ API ครั้งแรกจะได้คุกกี้ `t2m_client` (ค่าสุ่ม 192 บิต, `HttpOnly`) ระบบเก็บแค่ SHA-256 ของค่านั้นไว้กับงานแต่ละรายการ ⇒ `/api/jobs` เห็นแค่งานของตัวเอง และเบราว์เซอร์อื่นที่เดา id ได้จะได้ `404` ทั้งตอนดูสถานะ ดาวน์โหลด และลบ ถ้าลบคุกกี้/เปลี่ยนเบราว์เซอร์ รายการเก่าจะหายไป (ไฟล์ยังถูกลบตาม TTL) ส่วนงานเก่าก่อนมีฟีเจอร์นี้ (ไม่มีเจ้าของ) จะไม่แสดงกับใคร
 

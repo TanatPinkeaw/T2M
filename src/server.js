@@ -131,6 +131,35 @@ function fileExpired(job) {
   return !job.file_name || !job.expiresAt || new Date(job.expiresAt) <= new Date();
 }
 
+const MAX_TRIM_SEC = 24 * 60 * 60;
+
+/**
+ * Parse a clip time: number of seconds, "mm:ss" or "hh:mm:ss".
+ * Returns undefined for an empty value and null for a malformed one.
+ */
+function parseTime(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || raw < 0 || raw > MAX_TRIM_SEC) return null;
+    return Math.round(raw);
+  }
+  if (typeof raw !== 'string') return null;
+  const s = raw.trim();
+  if (s === '') return undefined;
+  if (/^\d+(?:\.\d+)?$/.test(s)) {
+    const n = Number(s);
+    return n >= 0 && n <= MAX_TRIM_SEC ? Math.round(n) : null;
+  }
+  const m = /^(?:(\d+):)?(\d{1,2}):(\d{1,2})$/.exec(s);
+  if (!m) return null;
+  const h = m[1] ? Number(m[1]) : 0;
+  const min = Number(m[2]);
+  const sec = Number(m[3]);
+  if (min >= 60 || sec >= 60) return null;
+  const total = h * 3600 + min * 60 + sec;
+  return total <= MAX_TRIM_SEC ? total : null;
+}
+
 const activeDownloads = new Map(); // job id → open response count
 // Jobs whose file was fully flushed at least once (per-job, not per-response):
 // if two people download the same job and one hangs up, the one that finished
@@ -200,10 +229,30 @@ app.post('/api/jobs', async (req, res, next) => {
 
     const format = FORMATS.has(req.body?.format) ? req.body.format : 'mp3';
     const quality = QUALITIES.has(String(req.body?.quality)) ? String(req.body.quality) : '1080';
+    const start = parseTime(req.body?.start);
+    const end = parseTime(req.body?.end);
+    if (start === null || end === null) {
+      return res
+        .status(400)
+        .json({ error: 'ช่วงเวลาไม่ถูกต้อง — ใช้รูปแบบ mm:ss หรือ hh:mm:ss เช่น 0:30 หรือ 1:30:00' });
+    }
+    if (end !== undefined && end < 1) {
+      return res.status(400).json({ error: 'เวลาจบต้องมากกว่า 0' });
+    }
+    if (start !== undefined && end !== undefined && end <= start) {
+      return res.status(400).json({ error: 'เวลาจบต้องมากกว่าเวลาเริ่ม' });
+    }
     const sourceUrl = url.toString();
 
     // Asking again for the same thing that is already waiting/running is free.
-    const duplicate = await findActiveDuplicate({ url: sourceUrl, format, quality, owner: req.owner });
+    const duplicate = await findActiveDuplicate({
+      url: sourceUrl,
+      format,
+      quality,
+      owner: req.owner,
+      start: start ?? null,
+      end: end ?? null,
+    });
     if (duplicate) return res.status(200).json(duplicate);
 
     if (MAX_QUEUE > 0 && (await countActiveJobs()) >= MAX_QUEUE) {
@@ -215,7 +264,15 @@ app.post('/api/jobs', async (req, res, next) => {
       return res.status(429).json({ error: `ส่งงานบ่อยเกินไป — ลองใหม่ในอีก ${wait} วินาที` });
     }
 
-    const job = await createJob({ id: randomUUID(), url: sourceUrl, format, quality, owner: req.owner });
+    const job = await createJob({
+      id: randomUUID(),
+      url: sourceUrl,
+      format,
+      quality,
+      owner: req.owner,
+      start: start ?? null,
+      end: end ?? null,
+    });
     res.status(201).json(job);
   } catch (err) {
     next(err);

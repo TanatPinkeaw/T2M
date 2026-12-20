@@ -12,7 +12,7 @@
       href="https://fonts.googleapis.com/css2?family=Anton&family=Cascadia+Code:ital,wght@0,200..700;1,200..700&family=Mitr:wght@500;600;700&family=Noto+Sans+Thai:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/style.css?v=2" />
+    <link rel="stylesheet" href="/style.css?v=3" />
     <link
       rel="icon"
       href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><defs><linearGradient id='g' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='%23ffd166'/><stop offset='.5' stop-color='%23ff8a3d'/><stop offset='1' stop-color='%23ff3d9a'/></linearGradient></defs><rect width='64' height='64' rx='14' fill='%23140a33'/><text x='32' y='43' text-anchor='middle' font-family='Anton,Impact,sans-serif' font-size='30' fill='url(%23g)'>T2M</text></svg>"
@@ -54,6 +54,31 @@
             placeholder="https://www.youtube.com/watch?v=..."
             spellcheck="false"
           />
+        </label>
+
+        <label class="trim">
+          <span>ตัดช่วงเวลา (ไม่บังคับ) — รูปแบบ m:ss หรือ h:mm:ss</span>
+          <div class="trim-row">
+            <input
+              id="start"
+              name="start"
+              type="text"
+              inputmode="decimal"
+              placeholder="เริ่ม เช่น 0:30"
+              spellcheck="false"
+              autocomplete="off"
+            />
+            <span class="trim-sep">ถึง</span>
+            <input
+              id="end"
+              name="end"
+              type="text"
+              inputmode="decimal"
+              placeholder="จบ เช่น 1:45 (เว้นว่าง = จบคลิป)"
+              spellcheck="false"
+              autocomplete="off"
+            />
+          </div>
         </label>
 
         <div class="controls">

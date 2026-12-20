@@ -65,7 +65,9 @@ async function migrate() {
       ADD COLUMN IF NOT EXISTS file_name    text,
       ADD COLUMN IF NOT EXISTS expires_at   timestamptz,
       ADD COLUMN IF NOT EXISTS delivered_at timestamptz,
-      ADD COLUMN IF NOT EXISTS owner        text;
+      ADD COLUMN IF NOT EXISTS owner        text,
+      ADD COLUMN IF NOT EXISTS start_seconds integer,
+      ADD COLUMN IF NOT EXISTS end_seconds   integer;
   `);
   await q(`CREATE INDEX IF NOT EXISTS jobs_queue_idx ON jobs (status, created_at);`);
   await q(`CREATE INDEX IF NOT EXISTS jobs_expiry_idx ON jobs (expires_at) WHERE expires_at IS NOT NULL;`);
@@ -79,12 +81,14 @@ export function q(text, params) {
 
 export const COLUMNS = `id, url, format, quality, status, progress, title, duration,
   thumbnail, file_size AS "fileSize", error, expires_at AS "expiresAt",
-  delivered_at AS "deliveredAt", created_at AS "createdAt"`;
+  delivered_at AS "deliveredAt", created_at AS "createdAt",
+  start_seconds AS "start", end_seconds AS "end"`;
 
-export async function createJob({ id, url, format, quality, owner }) {
+export async function createJob({ id, url, format, quality, owner, start = null, end = null }) {
   const { rows } = await q(
-    `INSERT INTO jobs (id, url, format, quality, owner) VALUES ($1, $2, $3, $4, $5) RETURNING ${COLUMNS}`,
-    [id, url, format, quality, owner],
+    `INSERT INTO jobs (id, url, format, quality, owner, start_seconds, end_seconds)
+     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${COLUMNS}`,
+    [id, url, format, quality, owner, start, end],
   );
   return rows[0];
 }
@@ -98,13 +102,15 @@ export async function countActiveJobs() {
 }
 
 /** Same owner's job with the same source + format + quality already queued/running. */
-export async function findActiveDuplicate({ url, format, quality, owner }) {
+export async function findActiveDuplicate({ url, format, quality, owner, start = null, end = null }) {
   const { rows } = await q(
     `SELECT ${COLUMNS} FROM jobs
       WHERE url = $1 AND format = $2 AND quality = $3 AND owner = $4
+        AND start_seconds IS NOT DISTINCT FROM $5
+        AND end_seconds IS NOT DISTINCT FROM $6
         AND status IN ('queued', 'processing')
       ORDER BY created_at LIMIT 1`,
-    [url, format, quality, owner],
+    [url, format, quality, owner, start, end],
   );
   return rows[0] ?? null;
 }
