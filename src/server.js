@@ -22,6 +22,7 @@ import {
   requeueStaleJobs,
 } from './db.js';
 import { bus, notifyJobs } from './events.js';
+import { withJobLock } from './lock.js';
 import { resolvePublicHost } from './net.js';
 import { TMP_DIR, cancelJob, jobDir, startWorker } from './worker.js';
 
@@ -396,49 +397,60 @@ app.post('/api/jobs', async (req, res, next) => {
     }
 
     const sourceUrl = url.toString();
+    const ip = clientIp(req);
 
-    // Asking again for the same thing that is already waiting/running is free.
-    const duplicate = await findActiveDuplicate({
-      url: sourceUrl,
-      format,
-      quality,
-      owner: req.owner,
-      start: start ?? null,
-      end: end ?? null,
-      playlist,
+    // Duplicate check, caps, rate limit and the insert run under one lock so
+    // parallel submits cannot both pass the same slot.
+    const result = await withJobLock(async () => {
+      // Asking again for the same thing that is already waiting/running is free.
+      const duplicate = await findActiveDuplicate({
+        url: sourceUrl,
+        format,
+        quality,
+        owner: req.owner,
+        start: start ?? null,
+        end: end ?? null,
+        playlist,
+      });
+      if (duplicate) return { status: 200, body: duplicate };
+
+      if (MAX_QUEUE > 0 && (await countActiveJobs()) >= MAX_QUEUE) {
+        return { status: 429, body: { error: 'คิวเต็ม กรุณารอให้งานเดิมเสร็จก่อน' } };
+      }
+      if (
+        OWNER_MAX_ACTIVE > 0 &&
+        (await countActiveJobsByOwner(req.owner)) >= OWNER_MAX_ACTIVE
+      ) {
+        return {
+          status: 429,
+          body: { error: `คุณมีงานที่รอหรือกำลังทำครบ ${OWNER_MAX_ACTIVE} งานแล้ว — รอให้เสร็จก่อน` },
+        };
+      }
+      const wait = rateLimitHit(ip);
+      if (wait > 0) {
+        return {
+          status: 429,
+          retryAfter: wait,
+          body: { error: `ส่งงานบ่อยเกินไป — ลองใหม่ในอีก ${wait} วินาที` },
+        };
+      }
+
+      const job = await createJob({
+        id: randomUUID(),
+        url: sourceUrl,
+        format,
+        quality,
+        owner: req.owner,
+        start: start ?? null,
+        end: end ?? null,
+        keep,
+        playlist,
+      });
+      return { status: 201, body: job };
     });
-    if (duplicate) return res.status(200).json(duplicate);
-
-    if (MAX_QUEUE > 0 && (await countActiveJobs()) >= MAX_QUEUE) {
-      return res.status(429).json({ error: 'คิวเต็ม กรุณารอให้งานเดิมเสร็จก่อน' });
-    }
-    if (
-      OWNER_MAX_ACTIVE > 0 &&
-      (await countActiveJobsByOwner(req.owner)) >= OWNER_MAX_ACTIVE
-    ) {
-      return res
-        .status(429)
-        .json({ error: `คุณมีงานที่รอหรือกำลังทำครบ ${OWNER_MAX_ACTIVE} งานแล้ว — รอให้เสร็จก่อน` });
-    }
-    const wait = rateLimitHit(clientIp(req));
-    if (wait > 0) {
-      res.setHeader('Retry-After', String(wait));
-      return res.status(429).json({ error: `ส่งงานบ่อยเกินไป — ลองใหม่ในอีก ${wait} วินาที` });
-    }
-
-    const job = await createJob({
-      id: randomUUID(),
-      url: sourceUrl,
-      format,
-      quality,
-      owner: req.owner,
-      start: start ?? null,
-      end: end ?? null,
-      keep,
-      playlist,
-    });
-    notifyJobs();
-    res.status(201).json(job);
+    if (result.retryAfter) res.setHeader('Retry-After', String(result.retryAfter));
+    if (result.status === 201) notifyJobs();
+    res.status(result.status).json(result.body);
   } catch (err) {
     next(err);
   }

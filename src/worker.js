@@ -13,6 +13,7 @@ import {
   updateJob,
 } from './db.js';
 import { notifyJobs } from './events.js';
+import { withJobLock } from './lock.js';
 import { resolvePublicHost } from './net.js';
 import { ensureProxyUrl } from './safe-proxy.js';
 
@@ -336,32 +337,34 @@ async function expandPlaylist(job, proxyUrl) {
   }
   if (urls.length <= 1) return false;
 
-  const activeGlobal = await countActiveJobs();
-  const activeOwner = await countActiveJobsByOwner(job.owner);
-  // The parent row is removed after the children are created.
-  const roomOwner = Math.max(0, PLAYLIST_MAX - (activeOwner - 1));
-  const roomGlobal = MAX_QUEUE > 0 ? Math.max(0, MAX_QUEUE - (activeGlobal - 1)) : urls.length;
-  if (Math.min(roomOwner, roomGlobal) <= 0) {
-    throw new Error('คิวเต็ม กรุณารอให้งานเดิมเสร็จก่อน');
-  }
   let made = 0;
-  for (const url of urls) {
-    if (made >= roomOwner || made >= roomGlobal) break;
-    checkCancelled(job.id);
-    await createJob({
-      id: randomUUID(),
-      url,
-      format: job.format,
-      quality: job.quality,
-      owner: job.owner,
-      start: job.start,
-      end: job.end,
-      keep: job.keep,
-      playlist: false,
-    });
-    made += 1;
-  }
-  await removeJob(job.id);
+  await withJobLock(async () => {
+    const activeGlobal = await countActiveJobs();
+    const activeOwner = await countActiveJobsByOwner(job.owner);
+    // The parent row is removed after the children are created.
+    const roomOwner = Math.max(0, PLAYLIST_MAX - (activeOwner - 1));
+    const roomGlobal = MAX_QUEUE > 0 ? Math.max(0, MAX_QUEUE - (activeGlobal - 1)) : urls.length;
+    if (Math.min(roomOwner, roomGlobal) <= 0) {
+      throw new Error('คิวเต็ม กรุณารอให้งานเดิมเสร็จก่อน');
+    }
+    for (const url of urls) {
+      if (made >= roomOwner || made >= roomGlobal) break;
+      checkCancelled(job.id);
+      await createJob({
+        id: randomUUID(),
+        url,
+        format: job.format,
+        quality: job.quality,
+        owner: job.owner,
+        start: job.start,
+        end: job.end,
+        keep: job.keep,
+        playlist: false,
+      });
+      made += 1;
+    }
+    await removeJob(job.id);
+  });
   notifyJobs();
   return true;
 }
