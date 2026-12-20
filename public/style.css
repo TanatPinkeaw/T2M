@@ -339,6 +339,26 @@ button#submit:disabled {
   box-shadow: 0 8px 0 -4px rgba(0, 0, 0, 0.85);
 }
 
+.autodl {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--chrome-2);
+  cursor: pointer;
+  user-select: none;
+}
+
+.autodl input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--gold-2);
+  cursor: pointer;
+}
+
 .note {
   margin: 16px 0 0;
   font-family: var(--font-mono);
@@ -408,6 +428,30 @@ ul#list {
   width: 6px;
   background: var(--rail);
   border-right: 2px solid #070708;
+}
+
+.job.has-thumb {
+  grid-template-columns: 88px 1fr auto;
+}
+
+.job .thumb {
+  grid-row: 1 / span 2;
+  grid-column: 1;
+  width: 88px;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: #08080a;
+  border: 1px solid var(--line-2);
+  border-radius: 2px;
+}
+
+.job.has-thumb .title,
+.job.has-thumb .meta {
+  grid-column: 2;
+}
+
+.job.has-thumb .actions {
+  grid-column: 3;
 }
 
 .job .title {
@@ -612,6 +656,14 @@ ul#list {
   button#submit {
     margin-left: 0;
     width: 100%;
+  }
+
+  .job.has-thumb {
+    grid-template-columns: 72px 1fr auto;
+  }
+
+  .job .thumb {
+    width: 72px;
   }
 
   .job .actions {

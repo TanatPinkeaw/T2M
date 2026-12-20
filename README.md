@@ -89,7 +89,8 @@ installed. To use a real server instead:
   (Caddy `basicauth`, Authelia, Cloudflare Access…). Do not expose it to the internet as is.
 - Accepts any `http(s)` URL that yt-dlp supports, not just YouTube, and rejects LAN/private
   addresses as a basic SSRF guard.
-- One job runs at a time; extra jobs wait in the queue.
+- One job runs at a time; extra jobs wait in the queue (the UI shows each job's queue position).
+- When a job finishes, the browser downloads it automatically (toggle "ดาวน์โหลดอัตโนมัติเมื่อแปลงเสร็จ" in the UI; the preference is kept in `localStorage`). Job rows show a thumbnail when the extractor provides one.
 - A finished job can be downloaded **once**. Afterwards the file is gone — press "แปลงใหม่"
   (convert again) in the list to recreate it from the same URL, format and quality.
 - The web UI loads its fonts from Google Fonts, so the browser needs internet access.

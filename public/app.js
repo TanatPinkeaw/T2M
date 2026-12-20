@@ -7,6 +7,7 @@ const hint = document.getElementById('hint');
 const list = document.getElementById('list');
 const empty = document.getElementById('empty');
 const count = document.getElementById('count');
+const autoDlInput = document.getElementById('autoDl');
 
 const state = new Map(); // job id → last known job
 
@@ -102,11 +103,22 @@ function metaBits(job, file) {
   return bits;
 }
 
-function row(job) {
+function row(job, queuePos) {
   const file = fileState(job);
   const li = document.createElement('li');
   li.className = 'job';
   li.dataset.id = job.id;
+
+  if (job.thumbnail) {
+    li.classList.add('has-thumb');
+    const thumb = document.createElement('img');
+    thumb.className = 'thumb';
+    thumb.src = job.thumbnail;
+    thumb.alt = '';
+    thumb.loading = 'lazy';
+    thumb.referrerPolicy = 'no-referrer';
+    li.append(thumb);
+  }
 
   const title = document.createElement('div');
   title.className = 'title';
@@ -144,7 +156,9 @@ function row(job) {
       ? `${job.progress}%`
       : job.status === 'done'
         ? LABEL[file]
-        : (LABEL[job.status] ?? job.status);
+        : job.status === 'queued'
+          ? `รอคิว #${queuePos ?? 1}`
+          : (LABEL[job.status] ?? job.status);
   actions.append(pill);
 
   if (file === 'available') {
@@ -186,10 +200,17 @@ function render(jobs) {
   empty.hidden = jobs.length > 0;
   state.clear();
 
+  // The worker takes one job at a time: oldest queued job is #1.
+  const queuePos = new Map();
+  let pos = 0;
+  for (const job of [...jobs].reverse()) {
+    if (job.status === 'queued') queuePos.set(job.id, ++pos);
+  }
+
   for (const job of jobs) {
     state.set(job.id, job);
     const existing = list.querySelector(`[data-id="${job.id}"]`);
-    const next = row(job);
+    const next = row(job, queuePos.get(job.id));
     if (existing) existing.replaceWith(next);
     else list.append(next);
   }
@@ -225,6 +246,23 @@ const autoDownloaded = new Set(
     }
   })(),
 );
+const AUTO_PREF_KEY = 't2m:auto-download';
+if (autoDlInput) {
+  try {
+    autoDlInput.checked = localStorage.getItem(AUTO_PREF_KEY) !== '0';
+  } catch {
+    /* ใช้ค่าเริ่มต้น (เปิด) */
+  }
+  autoDlInput.addEventListener('change', () => {
+    try {
+      localStorage.setItem(AUTO_PREF_KEY, autoDlInput.checked ? '1' : '0');
+    } catch {
+      /* จำค่าไม่ได้ — ยังใช้ค่าที่เลือกในหน้านี้ */
+    }
+  });
+}
+const autoDlOn = () => !autoDlInput || autoDlInput.checked;
+
 function rememberAuto(id) {
   autoDownloaded.add(id);
   // เก็บแค่ 200 รายการล่าสุดพอ — ไฟล์เป็นของชั่วคราวอยู่แล้ว
@@ -258,6 +296,7 @@ function startDownload(job) {
  * (ไฟล์มีชีวิตแค่ช่วง TTL อยู่แล้ว · ตัวคุมการยิงซ้ำคือ localStorage)
  */
 function autoDownloadFinished(jobs) {
+  if (!autoDlOn()) return;
   for (const job of jobs) {
     if (fileState(job) !== 'available') continue;
     if (autoDownloaded.has(job.id)) continue;
