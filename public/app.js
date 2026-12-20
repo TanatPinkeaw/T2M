@@ -8,8 +8,12 @@ const list = document.getElementById('list');
 const empty = document.getElementById('empty');
 const count = document.getElementById('count');
 const autoDlInput = document.getElementById('autoDl');
+const keepInput = document.getElementById('keep');
+const playlistInput = document.getElementById('playlist');
+const forgetBtn = document.getElementById('forget');
 const startInput = document.getElementById('start');
 const endInput = document.getElementById('end');
+const turnstileWrap = document.getElementById('turnstile');
 
 const state = new Map(); // job id → last known job
 
@@ -26,12 +30,27 @@ function parseTime(raw) {
   return (m[1] ? Number(m[1]) * 3600 : 0) + min * 60 + sec;
 }
 
+/** Pull the first http(s) link out of pasted/shared text. */
+function extractUrl(text) {
+  const m = /https?:\/\/[^\s<>"']+/i.exec(String(text ?? ''));
+  if (!m) return null;
+  const raw = m[0].replace(/[)\].,;!?]+$/g, '');
+  try {
+    const u = new URL(raw);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
 const fmtClock = (s) => {
   const n = Math.max(0, Math.round(Number(s) || 0));
   const h = Math.floor(n / 3600);
   const m = Math.floor((n % 3600) / 60);
   const r = n % 60;
-  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}` : `${m}:${String(r).padStart(2, '0')}`;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`
+    : `${m}:${String(r).padStart(2, '0')}`;
 };
 
 const fmtDuration = (s) =>
@@ -49,6 +68,74 @@ function fileState(job) {
   if (job.status !== 'done') return 'pending';
   if (!job.expiresAt) return job.deliveredAt ? 'delivered' : 'expired';
   return new Date(job.expiresAt) > new Date() ? 'available' : 'expired';
+}
+
+/* ---- Web Share Target: a link shared from the phone lands as ?url=/?text= ---- */
+(() => {
+  const params = new URLSearchParams(location.search);
+  const raw = params.get('url') || params.get('text') || params.get('title');
+  if (!raw) return;
+  const link = extractUrl(raw);
+  if (link) urlInput.value = link;
+  history.replaceState(null, '', location.pathname);
+})();
+
+/* ---- Turnstile (only when the server has keys configured) ---- */
+let turnstileEnabled = false;
+let turnstileToken = '';
+let turnstileWidget = null;
+
+function initTurnstile(siteKey) {
+  turnstileEnabled = true;
+  if (!turnstileWrap) return;
+  turnstileWrap.hidden = false;
+  const script = document.createElement('script');
+  script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+  script.async = true;
+  script.defer = true;
+  script.onload = () => {
+    if (!window.turnstile) return;
+    turnstileWidget = window.turnstile.render(turnstileWrap, {
+      sitekey: siteKey,
+      callback: (token) => {
+        turnstileToken = token;
+      },
+      'expired-callback': () => {
+        turnstileToken = '';
+      },
+      'error-callback': () => {
+        turnstileToken = '';
+      },
+    });
+  };
+  document.head.append(script);
+}
+
+function resetTurnstile() {
+  turnstileToken = '';
+  if (turnstileWidget != null && window.turnstile) window.turnstile.reset(turnstileWidget);
+}
+
+function withTurnstile(payload) {
+  if (!turnstileEnabled) return payload;
+  if (!turnstileToken) return null;
+  return { ...payload, turnstileToken };
+}
+
+async function loadConfig() {
+  try {
+    const res = await fetch('/api/config');
+    if (!res.ok) return;
+    const cfg = await res.json();
+    if (cfg.turnstileSiteKey) initTurnstile(cfg.turnstileSiteKey);
+    if (playlistInput && cfg.playlistMax) {
+      playlistInput.closest('label')?.querySelector('span')?.replaceChildren(
+        document.createTextNode(`ทั้ง playlist (สูงสุด ${cfg.playlistMax} คลิป)`),
+      );
+    }
+  } catch {
+    /* server restarting — not critical */
+  }
 }
 
 form.addEventListener('change', (e) => {
@@ -69,6 +156,11 @@ async function createJob(payload) {
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   hint.textContent = '';
+  const link = extractUrl(urlInput.value);
+  if (!link) {
+    hint.textContent = 'ไม่พบลิงก์ในข้อความ — ลิงก์ต้องขึ้นต้นด้วย http:// หรือ https://';
+    return;
+  }
   const format = form.querySelector('input[name="format"]:checked').value;
   const start = parseTime(startInput.value);
   const end = parseTime(endInput.value);
@@ -84,23 +176,32 @@ form.addEventListener('submit', async (e) => {
     hint.textContent = 'เวลาจบต้องมากกว่าเวลาเริ่ม';
     return;
   }
+  const payload = withTurnstile({
+    url: link,
+    format,
+    quality: format === 'mp4' ? qualitySelect.value : undefined,
+    start,
+    end,
+    playlist: playlistInput?.checked || undefined,
+    keep: keepInput?.checked || undefined,
+  });
+  if (!payload) {
+    hint.textContent = 'รอการยืนยันว่าไม่ใช่บอทสักครู่ แล้วกดอีกครั้ง';
+    return;
+  }
   submitBtn.disabled = true;
   try {
-    await createJob({
-      url: urlInput.value.trim(),
-      format,
-      quality: format === 'mp4' ? qualitySelect.value : undefined,
-      start,
-      end,
-    });
+    await createJob(payload);
     urlInput.value = '';
     startInput.value = '';
     endInput.value = '';
+    if (playlistInput) playlistInput.checked = false;
     await refresh();
   } catch (err) {
     hint.textContent = err.message;
   } finally {
     submitBtn.disabled = false;
+    resetTurnstile();
   }
 });
 
@@ -109,19 +210,29 @@ list.addEventListener('click', async (e) => {
   if (again) {
     const job = state.get(again.dataset.id);
     if (!job) return;
+    const payload = withTurnstile({
+      url: job.url,
+      format: job.format,
+      quality: job.quality,
+      start: job.start ?? undefined,
+      end: job.end ?? undefined,
+      playlist: job.playlist || undefined,
+      keep: job.keep || undefined,
+    });
+    if (!payload) {
+      hint.textContent = 'รอการยืนยันว่าไม่ใช่บอทสักครู่ แล้วกดอีกครั้ง';
+      resetTurnstile();
+      return;
+    }
     again.disabled = true;
     try {
-      await createJob({
-        url: job.url,
-        format: job.format,
-        quality: job.quality,
-        start: job.start ?? undefined,
-        end: job.end ?? undefined,
-      });
+      await createJob(payload);
       await refresh();
     } catch (err) {
       hint.textContent = err.message;
       again.disabled = false;
+    } finally {
+      resetTurnstile();
     }
     return;
   }
@@ -134,11 +245,27 @@ list.addEventListener('click', async (e) => {
   }
 });
 
+forgetBtn?.addEventListener('click', async () => {
+  if (!confirm('ล้างงานทั้งหมดของเบราว์เซอร์นี้ และออกคุกกี้ใหม่?')) return;
+  forgetBtn.disabled = true;
+  try {
+    const res = await fetch('/api/jobs', { method: 'DELETE' });
+    if (!res.ok) throw new Error('delete failed');
+    await refresh();
+    hint.textContent = 'ล้างประวัติและออกคุกกี้ใหม่แล้ว';
+  } catch {
+    hint.textContent = 'ล้างประวัติไม่สำเร็จ — ลองใหม่อีกครั้ง';
+  } finally {
+    forgetBtn.disabled = false;
+  }
+});
+
 let firstRender = true;
 
 function metaBits(job, file) {
   const bits = [job.format.toUpperCase()];
   if (job.format === 'mp4') bits.push(`${job.quality}p`);
+  if (job.playlist) bits.push('เพลย์ลิสต์');
   if (job.start != null || job.end != null) {
     bits.push(`✂ ${fmtClock(job.start ?? 0)}–${job.end != null ? fmtClock(job.end) : 'จบ'}`);
   }
@@ -147,6 +274,7 @@ function metaBits(job, file) {
   if (file === 'available') {
     const mins = Math.max(1, Math.ceil((new Date(job.expiresAt) - Date.now()) / 60000));
     bits.push(`ลบในอีก ${mins} นาที`);
+    if (job.keep) bits.push('เก็บจนหมดเวลา');
   }
   if (file === 'delivered') bits.push('ดาวน์โหลดแล้ว · ไฟล์ถูกลบ');
   if (file === 'expired') bits.push('หมดอายุ · ไฟล์ถูกลบ');
@@ -250,7 +378,7 @@ function render(jobs) {
   empty.hidden = jobs.length > 0;
   state.clear();
 
-  // The worker takes one job at a time: oldest queued job is #1.
+  // Oldest queued job is #1.
   const queuePos = new Map();
   let pos = 0;
   for (const job of [...jobs].reverse()) {
@@ -270,8 +398,7 @@ function render(jobs) {
     if (!seen.has(li.dataset.id)) li.remove();
   }
 
-  // Keep the DOM in the server's order (newest first); new jobs are appended
-  // above, so they have to be moved into place afterwards.
+  // Keep the DOM in the server's order (newest first).
   for (const job of jobs) {
     const li = list.querySelector(`[data-id="${job.id}"]`);
     if (li && li !== list.lastElementChild) list.append(li);
@@ -284,7 +411,6 @@ function render(jobs) {
 }
 
 /* ---- ดาวน์โหลดอัตโนมัติเมื่อแปลงเสร็จ ---------------------------------- */
-// จำว่า job ไหนโหลดไปแล้ว (ข้ามการรีเฟรชหน้า) กันไม่ให้โหลดซ้ำทุก 2 วินาที
 const AUTO_KEY = 't2m:auto-downloaded';
 const autoDownloaded = new Set(
   (() => {
@@ -301,13 +427,13 @@ if (autoDlInput) {
   try {
     autoDlInput.checked = localStorage.getItem(AUTO_PREF_KEY) !== '0';
   } catch {
-    /* ใช้ค่าเริ่มต้น (เปิด) */
+    /* use default (on) */
   }
   autoDlInput.addEventListener('change', () => {
     try {
       localStorage.setItem(AUTO_PREF_KEY, autoDlInput.checked ? '1' : '0');
     } catch {
-      /* จำค่าไม่ได้ — ยังใช้ค่าที่เลือกในหน้านี้ */
+      /* keep the choice for this page only */
     }
   });
 }
@@ -315,36 +441,27 @@ const autoDlOn = () => !autoDlInput || autoDlInput.checked;
 
 function rememberAuto(id) {
   autoDownloaded.add(id);
-  // เก็บแค่ 200 รายการล่าสุดพอ — ไฟล์เป็นของชั่วคราวอยู่แล้ว
   while (autoDownloaded.size > 200) {
     autoDownloaded.delete(autoDownloaded.values().next().value);
   }
   try {
     localStorage.setItem(AUTO_KEY, JSON.stringify([...autoDownloaded]));
   } catch {
-    /* โหมดส่วนตัว/พื้นที่เต็ม — ยังทำงานได้ แค่กันซ้ำข้ามการรีเฟรชไม่ได้ */
+    /* private mode — still works on this page */
   }
 }
 
 function startDownload(job) {
   const a = document.createElement('a');
   a.href = `/api/jobs/${job.id}/file`;
-  a.download = ''; // ใช้ชื่อไฟล์จาก Content-Disposition
+  a.download = '';
   a.rel = 'noopener';
   a.style.display = 'none';
   document.body.append(a);
   a.click();
-  // ต้องรอให้เบราว์เซอร์เริ่มโหลดก่อนค่อยถอด <a> — ถ้าถอดทันทีหลัง click()
-  // บางเบราว์เซอร์ยกเลิกดาวน์โหลดให้เลย
   setTimeout(() => a.remove(), 2000);
 }
 
-/**
- * ยิงดาวน์โหลดให้ทุกงานที่ "พร้อมโหลดและยังไม่เคยยิง"
- * ไม่จำกัดว่าต้องเสร็จตอนเปิดหน้าอยู่ไหม — เพราะคลิปยาวใช้เวลาเป็นนาที
- * ผู้ใช้มักปิดแท็บ/ล็อกจอไปก่อน แล้วค่อยกลับมาเปิด ⇒ ต้องได้ไฟล์เองตอนนั้น
- * (ไฟล์มีชีวิตแค่ช่วง TTL อยู่แล้ว · ตัวคุมการยิงซ้ำคือ localStorage)
- */
 function autoDownloadFinished(jobs) {
   if (!autoDlOn()) return;
   for (const job of jobs) {
@@ -355,17 +472,52 @@ function autoDownloadFinished(jobs) {
   }
 }
 
+function applyJobs(jobs) {
+  render(jobs);
+  autoDownloadFinished(jobs);
+}
+
 async function refresh() {
   try {
     const res = await fetch('/api/jobs');
     if (!res.ok) return;
-    const jobs = await res.json();
-    render(jobs);
-    autoDownloadFinished(jobs);
+    applyJobs(await res.json());
   } catch {
-    /* server restarting — try again on next tick */
+    /* server restarting — try again on next event/tick */
   }
 }
 
+/* ---- live updates (SSE) with a slow fallback tick ---- */
+let sseOpen = false;
+function connectEvents() {
+  if (!('EventSource' in window)) return;
+  const es = new EventSource('/api/events');
+  es.addEventListener('jobs', (e) => {
+    sseOpen = true;
+    try {
+      applyJobs(JSON.parse(e.data));
+    } catch {
+      /* ignore malformed frame */
+    }
+  });
+  es.onopen = () => {
+    sseOpen = true;
+  };
+  es.onerror = () => {
+    sseOpen = false; // EventSource reconnects by itself
+  };
+  setInterval(() => {
+    if (!sseOpen) refresh();
+  }, 10_000);
+}
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => {});
+  });
+}
+
+loadConfig();
 refresh();
-setInterval(refresh, 2000);
+connectEvents();
+setInterval(refresh, 30_000); // slow tick: keeps the "ลบในอีก N นาที" countdown fresh

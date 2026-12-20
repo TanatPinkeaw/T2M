@@ -6,13 +6,14 @@
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#140a33" />
     <title>T2M · Tube2Media</title>
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
       href="https://fonts.googleapis.com/css2?family=Anton&family=Cascadia+Code:ital,wght@0,200..700;1,200..700&family=Mitr:wght@500;600;700&family=Noto+Sans+Thai:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/style.css?v=3" />
+    <link rel="stylesheet" href="/style.css?v=4" />
     <link
       rel="icon"
       href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><defs><linearGradient id='g' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='%23ffd166'/><stop offset='.5' stop-color='%23ff8a3d'/><stop offset='1' stop-color='%23ff3d9a'/></linearGradient></defs><rect width='64' height='64' rx='14' fill='%23140a33'/><text x='32' y='43' text-anchor='middle' font-family='Anton,Impact,sans-serif' font-size='30' fill='url(%23g)'>T2M</text></svg>"
@@ -45,11 +46,12 @@
 
       <form id="form" autocomplete="off">
         <label class="url">
-          <span>ลิงก์วิดีโอ</span>
+          <span>ลิงก์วิดีโอ (วางลิงก์หรือข้อความที่แชร์มาก็ได้)</span>
           <input
             id="url"
             name="url"
-            type="url"
+            type="text"
+            inputmode="url"
             required
             placeholder="https://www.youtube.com/watch?v=..."
             spellcheck="false"
@@ -102,18 +104,35 @@
 
           <button type="submit" id="submit">แปลงไฟล์</button>
         </div>
-        <label class="autodl">
-          <input type="checkbox" id="autoDl" checked />
-          <span>ดาวน์โหลดอัตโนมัติเมื่อแปลงเสร็จ</span>
-        </label>
+
+        <div class="options">
+          <label class="autodl">
+            <input type="checkbox" id="autoDl" checked />
+            <span>ดาวน์โหลดอัตโนมัติเมื่อแปลงเสร็จ</span>
+          </label>
+          <label class="autodl">
+            <input type="checkbox" id="keep" />
+            <span>เก็บไฟล์จนครบเวลา (ดาวน์โหลดซ้ำได้)</span>
+          </label>
+          <label class="autodl">
+            <input type="checkbox" id="playlist" />
+            <span>ทั้ง playlist (สูงสุด 10 คลิป)</span>
+          </label>
+        </div>
+
+        <div id="turnstile" class="turnstile" hidden></div>
+
         <p class="hint" id="hint"></p>
-        <p class="note">ไม่มีการเก็บไฟล์บนเซิร์ฟเวอร์ — ดาวน์โหลดเสร็จไฟล์จะถูกลบทันที</p>
+        <p class="note">ไม่มีการเก็บไฟล์บนเซิร์ฟเวอร์ — ดาวน์โหลดเสร็จไฟล์จะถูกลบทันที (ยกเว้นเลือก "เก็บไฟล์จนครบเวลา")</p>
       </form>
 
       <section class="queue">
         <div class="queue-head">
           <h2>คิวงาน</h2>
           <span id="count" class="badge">0</span>
+          <button type="button" id="forget" class="forget" title="ลบงานทั้งหมดของเบราว์เซอร์นี้และออกคุกกี้ใหม่">
+            ล้างประวัติ / ลืมเบราว์เซอร์นี้
+          </button>
         </div>
         <ul id="list"></ul>
         <p class="empty" id="empty">ยังไม่มีงาน — วางลิงก์ด้านบนแล้วกด “แปลงไฟล์”</p>
@@ -123,6 +142,6 @@
         ภาพประกอบ: Luise and Nic · Denys Kostyuchenko — Unsplash
       </p>
     </main>
-    <script src="/app.js?v=3" type="module"></script>
+    <script src="/app.js?v=4" type="module"></script>
   </body>
 </html>

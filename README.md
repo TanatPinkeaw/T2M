@@ -78,8 +78,13 @@ installed. To use a real server instead:
 | `ALLOWED_HOSTS` | – | Comma-separated source domains (subdomains included), e.g. `youtube.com,youtu.be,...`. Empty = any public URL yt-dlp supports |
 | `WORKER_CONCURRENCY` | `2` | Number of jobs that can convert at the same time |
 | `MAX_QUEUE` | `30` | Maximum queued + running jobs; new submits get `429` when full (`0` = no cap) |
+| `OWNER_MAX_ACTIVE` | `2` | Max queued + running jobs per browser; extra submits get `429` (`0` = no cap) |
+| `PLAYLIST_MAX` | `10` | Max videos queued from one playlist link |
 | `JOB_RATE_LIMIT` | `20` | Max new jobs per client IP per window (`0` = no limit) |
 | `JOB_RATE_WINDOW_MIN` | `10` | Rate-limit window in minutes |
+| `JOB_RETENTION_DAYS` | `7` | Delete finished/failed job rows older than this (`0` = keep forever) |
+| `TURNSTILE_SITE_KEY` | – | Cloudflare Turnstile site key; widget appears when set with the secret |
+| `TURNSTILE_SECRET_KEY` | – | Cloudflare Turnstile secret key; `POST /api/jobs` verifies the token when set |
 | `YTDLP_POT_URL` | – | Base URL of the `bgutil-ytdlp-pot-provider` sidecar, e.g. `http://pot:4416` |
 | `YTDLP_YT_CLIENTS` | `default,tv_embedded,android_vr,ios,web_safari,mweb` | YouTube player clients tried in order when an attempt fails |
 
@@ -88,12 +93,18 @@ installed. To use a real server instead:
 | Method | Path | Description |
 | ------ | ---- | ----------- |
 | GET | `/api/jobs` | The caller's 100 most recent jobs |
-| POST | `/api/jobs` | `{ "url": "...", "format": "mp3" \| "mp4", "quality": "1080", "start": "0:30", "end": "1:45" }` — `start`/`end` are optional (seconds or `mm:ss` / `hh:mm:ss`) |
-| GET | `/api/jobs/:id` | One job's status (used for polling) |
+| POST | `/api/jobs` | `{ "url": "...", "format": "mp3" \| "mp4", "quality": "1080", "start": "0:30", "end": "1:45", "keep": false, "playlist": false, "turnstileToken": "..." }` — only `url` is required |
+| GET | `/api/jobs/:id` | One job's status |
 | GET | `/api/jobs/:id/file` | Download the file — `409` if not ready, `410` if expired/deleted |
 | DELETE | `/api/jobs/:id` | Delete the job and its file |
+| DELETE | `/api/jobs` | "Forget me": delete every job of this browser and rotate its cookie |
+| GET | `/api/events` | Server-Sent Events stream (`event: jobs`) with this browser's job list |
+| GET | `/api/config` | UI config: `{ turnstileSiteKey, playlistMax, ownerMaxActive }` |
+| GET | `/healthz` | Healthcheck (`{ ok: true }`, `503` when the DB is down; no cookie, no job query) |
 
 **Clip trimming.** Optional `start` and `end` limit the conversion to one part of the video (seconds, `mm:ss` or `hh:mm:ss`; leave `end` empty to go to the end of the clip). yt-dlp downloads only that section (`--download-sections` with `--force-keyframes-at-cuts`, so cuts are exact). The duration and size caps apply to the selected range, not the whole source video. A trimmed job shows its range (`✂ 0:30–1:45`) in the list.
+
+**Queue fairness and limits.** Each browser can hold at most `OWNER_MAX_ACTIVE` queued/running jobs, and the worker claims the next job from the browser with the fewest running jobs first (round-robin), so one person's long queue cannot block everybody else. `keep: true` keeps a finished file downloadable until `FILE_TTL_MIN` instead of deleting it after the first download. `playlist: true` expands a playlist link on the worker into up to `PLAYLIST_MAX` child jobs for the same browser (a playlist with >10 items queues the first 10). Finished/failed rows are pruned after `JOB_RETENTION_DAYS`.
 
 **Per-browser isolation.** The first API request sets an `HttpOnly` cookie (`t2m_client`, random 192-bit value). Every job stores a SHA-256 of that value as its owner, and each route only sees jobs owned by the caller: `/api/jobs` lists only your jobs, and another browser that guesses a job id gets `404` for the status, the file and delete. Clearing cookies or using another browser hides the old jobs (they are still cleaned up by TTL). Rows created before this feature (no owner) are not shown to any browser.
 
@@ -101,8 +112,14 @@ installed. To use a real server instead:
 
 - **No accounts.** Jobs are isolated per browser by a secret cookie, not by login. Run it on a LAN or VPN, or behind an authenticating reverse proxy
   (Caddy `basicauth`, Authelia, Cloudflare Access…). Do not expose it to the internet as is.
-- Accepts any `http(s)` URL that yt-dlp supports, not just YouTube, and rejects LAN/private
-  addresses as a basic SSRF guard.
+- **SSRF / egress guard.** The host is resolved before a job is queued and again in the worker; private, loopback, link-local, metadata, CGNAT/Tailscale and reserved addresses are refused. yt-dlp runs behind a tiny built-in HTTP proxy that resolves every destination (including redirects) and refuses any non-public address — only the PO-token sidecar (`YTDLP_POT_URL`) is allowed by name.
+- Accepts any `http(s)` URL that yt-dlp supports, not just YouTube.
+- **Hardening.** The `app` container runs as `node` with `cap_drop: ALL`, `no-new-privileges`, a read-only root filesystem (tmpfs for `/tmp` and the yt-dlp cache), `pids_limit`, `cpus` and `mem_limit`. The nginx vhost must trust `CF-Connecting-IP` only from local cloudflared (`set_real_ip_from 127.0.0.1; real_ip_header CF-Connecting-IP;`) and overwrite `CF-Connecting-IP` / `X-Forwarded-For` with `$remote_addr` before proxying, so a direct LAN request cannot spoof its IP to skip rate limits. `yt-dlp` is pinned in the Dockerfile (`ARG YTDLP_VERSION`); bump it on purpose when YouTube changes.
+- **Security headers.** Every response carries a Content-Security-Policy (self + Google Fonts + Turnstile only), `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer` and a restrictive `Permissions-Policy`.
+- **Turnstile / WAF (optional).** Set `TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET_KEY` to put a Cloudflare Turnstile check on job submits; the widget loads automatically. For edge protection, add a Cloudflare WAF rate-limit rule for `POST /api/jobs` on `media.tanatpinkeaw.stream` in the Cloudflare dashboard.
+- **PWA.** `manifest.webmanifest` + `sw.js` make the page installable and register a Web Share Target: sharing a link from the phone opens T2M with the link prefilled. The URL box also accepts whole share text and picks out the first link.
+- **UI features.** Optional clip trimming (`start`/`end`), “both playlist” checkbox, “keep until TTL” checkbox, “clear history / forget this browser” button, live updates over SSE (slow fallback poll), and title/thumbnail shown as soon as the metadata probe finishes. MP3 files embed cover art and tags; MP4 files embed tags and Thai/English subtitles when available.
+- The web UI loads its fonts and Turnstile from third-party origins, so the browser needs internet access.
 - One job runs at a time; extra jobs wait in the queue (the UI shows each job's queue position).
 - Deleting a queued or running job cancels it and kills its yt-dlp/ffmpeg process. Failed jobs have a "ลองใหม่" (retry) button.
 - Live streams are rejected. The worker checks duration, estimated and real file size, and free disk space before it keeps a file. The Docker image runs as the unprivileged `node` user.
@@ -208,12 +225,18 @@ DB_DRIVER=pglite TMP_DIR=./tmp npm start   # Postgres แบบ embedded (PGlite
 | Method | Path                  | ทำอะไร                                            |
 | ------ | --------------------- | ------------------------------------------------- |
 | GET    | `/api/jobs`           | รายการงานล่าสุด 100 รายการ                        |
-| POST   | `/api/jobs`           | `{ "url": "...", "format": "mp3" \| "mp4", "quality": "1080", "start": "0:30", "end": "1:45" }` — `start`/`end` ไม่บังคับ (วินาที หรือ `mm:ss` / `hh:mm:ss`) |
-| GET    | `/api/jobs/:id`       | สถานะงานเดียว (ใช้ poll)                          |
+| POST   | `/api/jobs`           | `{ "url": "...", "format": "mp3" \| "mp4", "quality": "1080", "start": "0:30", "end": "1:45", "keep": false, "playlist": false, "turnstileToken": "..." }` — จำเป็นแค่ `url` |
+| GET    | `/api/jobs/:id`       | สถานะงานเดียว                                    |
 | GET    | `/api/jobs/:id/file`  | ดาวน์โหลดไฟล์ (409 ถ้ายังไม่เสร็จ, 410 ถ้าหมดอายุ/ถูกลบแล้ว) |
 | DELETE | `/api/jobs/:id`       | ลบทั้งงานและไฟล์                                   |
+| DELETE | `/api/jobs`           | ล้างทุกงานของเบราว์เซอร์นี้ + หมุนคุกกี้ใหม่          |
+| GET    | `/api/events`         | Server-Sent Events (`event: jobs`) ส่งรายการงานของเบราว์เซอร์นี้ |
+| GET    | `/api/config`         | ค่าตั้งของ UI `{ turnstileSiteKey, playlistMax, ownerMaxActive }` |
+| GET    | `/healthz`            | healthcheck (`{ ok: true }`, 503 ถ้า DB ล่ม; ไม่ออกคุกกี้ ไม่ query งาน) |
 
 **ตัดช่วงเวลาคลิป:** ใส่ `start` และ/หรือ `end` เพื่อแปลงแค่ช่วงที่เลือก (วินาที, `mm:ss` หรือ `hh:mm:ss`; เว้น `end` ว่าง = ถึงจบคลิป) worker ส่ง `--download-sections` พร้อม `--force-keyframes-at-cuts` ให้ yt-dlp ⇒ ดาวน์โหลดเฉพาะช่วงนั้นและจุดตัดแม่นยำ · เพดานความยาว/ขนาดไฟล์คิดจากช่วงที่เลือก ไม่ใช่ความยาวคลิปเต็ม · รายการงานแสดงช่วงเป็น `✂ 0:30–1:45`
+
+**ความเป็นธรรมในคิว:** แต่ละเบราว์เซอร์มีงานรอ+กำลังทำได้สูงสุด `OWNER_MAX_ACTIVE` งาน และ worker จะหยิบงานจากเจ้าของที่มีงานกำลังทำน้อยที่สุดก่อน (สลับกันไป) ⇒ คิวยาวของคนเดียวไม่บล็อกคนอื่น · `keep: true` เก็บไฟล์ไว้ให้โหลดซ้ำได้จนครบ `FILE_TTL_MIN` (ค่าปกติลบหลังโหลดครั้งแรก) · `playlist: true` ให้ worker แตก playlist เป็นงานย่อยสูงสุด `PLAYLIST_MAX` คลิป (เกิน 10 เอาสิบแรก) · แถวที่เสร็จ/พลาดแล้วถูกลบหลัง `JOB_RETENTION_DAYS`
 
 **แยกงานตามเบราว์เซอร์:** คำขอ API ครั้งแรกจะได้คุกกี้ `t2m_client` (ค่าสุ่ม 192 บิต, `HttpOnly`) ระบบเก็บแค่ SHA-256 ของค่านั้นไว้กับงานแต่ละรายการ ⇒ `/api/jobs` เห็นแค่งานของตัวเอง และเบราว์เซอร์อื่นที่เดา id ได้จะได้ `404` ทั้งตอนดูสถานะ ดาวน์โหลด และลบ ถ้าลบคุกกี้/เปลี่ยนเบราว์เซอร์ รายการเก่าจะหายไป (ไฟล์ยังถูกลบตาม TTL) ส่วนงานเก่าก่อนมีฟีเจอร์นี้ (ไม่มีเจ้าของ) จะไม่แสดงกับใคร
 
@@ -235,8 +258,13 @@ DB_DRIVER=pglite TMP_DIR=./tmp npm start   # Postgres แบบ embedded (PGlite
 | `ALLOWED_HOSTS` | – | โดเมนต้นทางที่อนุญาต คั่นด้วย `,` (รวมโดเมนย่อย) เช่น `youtube.com,youtu.be,...` — เว้นว่าง = รับทุกเว็บที่ yt-dlp รองรับ |
 | `WORKER_CONCURRENCY` | `2` | จำนวนงานที่แปลงพร้อมกัน |
 | `MAX_QUEUE` | `30` | จำนวนงานรอ+กำลังทำสูงสุด (เกินแล้วได้ `429`; `0` = ไม่จำกัด) |
+| `OWNER_MAX_ACTIVE` | `2` | จำนวนงานรอ+กำลังทำสูงสุดต่อเบราว์เซอร์ (`0` = ไม่จำกัด) |
+| `PLAYLIST_MAX` | `10` | จำนวนคลิปสูงสุดที่แตกจาก playlist หนึ่งลิงก์ |
 | `JOB_RATE_LIMIT` | `20` | จำนวนงานใหม่สูงสุดต่อ IP ต่อช่วงเวลา (`0` = ไม่จำกัด) |
 | `JOB_RATE_WINDOW_MIN` | `10` | ช่วงเวลาของ rate limit (นาที) |
+| `JOB_RETENTION_DAYS` | `7` | ลบแถวงานที่เสร็จ/พลาดแล้วเมื่อเกิน N วัน (`0` = เก็บตลอด) |
+| `TURNSTILE_SITE_KEY` | – | Cloudflare Turnstile site key (เปิดพร้อม secret) |
+| `TURNSTILE_SECRET_KEY` | – | Cloudflare Turnstile secret key — ตรวจ token ตอน `POST /api/jobs` |
 | `YTDLP_POT_URL` | – | URL ของ sidecar `bgutil-ytdlp-pot-provider` เช่น `http://pot:4416` |
 | `YTDLP_YT_CLIENTS` | `default,tv_embedded,android_vr,ios,web_safari,mweb` | รายชื่อ YouTube player client ที่ลองเรียงลำดับเมื่อโหลดไม่สำเร็จ |
 
@@ -247,5 +275,10 @@ DB_DRIVER=pglite TMP_DIR=./tmp npm start   # Postgres แบบ embedded (PGlite
 - **ไม่มีไฟล์ค้าง**: หลังดาวน์โหลดจบ (หน่วง 2 วินาทีกันเน็ตช้า) ไฟล์จะถูกลบ, ที่เหลือถูกเก็บกวาดด้วย TTL ทุก 60 วินาที; ประวัติงาน (ชื่อ/ขนาด/สถานะ) ยังอยู่ใน Postgres
 - ถ้าอยากเก็บไฟล์ไว้ดูย้อนหลังเป็นครั้งคราว จะต้องเพิ่มธง “เก็บไว้” ต่อ job (ยังไม่ได้ทำในเวอร์ชันนี้)
 - worker อยู่ในโปรเซสเดียวกับ API และให้บริการไฟล์จากดิสก์ในเครื่องนั้น ⇒ รัน `app` แค่ 1 อินสแตนซ์ (คิวออกแบบให้หลาย worker ปลอดภัยด้วย `SKIP LOCKED` อยู่แล้ว ถ้าจะแยก worker ในอนาคตต้องใช้ storage ร่วม)
+- **กัน SSRF:** ตรวจ DNS ตอนรับงานและตอนเริ่มงาน + yt-dlp วิ่งผ่าน proxy ในตัวที่ปฏิเสธทุกปลายทางที่ไม่ใช่ public (รวม redirect) — อนุโลมแค่ sidecar pot (`YTDLP_POT_URL`)
+- **ความปลอดภัยอื่น:** CSP + `X-Frame-Options: DENY` + `nosniff` + `Referrer-Policy`; container `app` เป็น `cap_drop: ALL`, `no-new-privileges`, rootfs read-only, `pids_limit`, `cpus`, `mem_limit`; `yt-dlp` ถูก pin ใน Dockerfile (`ARG YTDLP_VERSION`); nginx ต้อง trust `CF-Connecting-IP` เฉพาะจาก cloudflared (`set_real_ip_from 127.0.0.1; real_ip_header CF-Connecting-IP;`) แล้วเขียนทับ header ด้วย `$remote_addr` ก่อนส่งเข้าแอป — ถ้าต่อตรงจาก LAN จะปลอม IP ไม่ได้
+- **Turnstile / WAF (ไม่บังคับ):** ใส่ `TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET_KEY` เพื่อตรวจ Turnstile ตอนส่งงาน; กันบอทที่ชั้น Cloudflare ด้วย WAF rate-limit rule กับ `POST /api/jobs` (ตั้งในแดชบอร์ด Cloudflare)
+- **PWA:** ติดตั้งเป็นแอปได้ + Web Share Target (แชร์ลิงก์จากมือถือแล้วเปิด T2M พร้อมลิงก์ในช่องกรอก; วางข้อความแชร์ทั้งก้อนก็ได้ ระบบตัดลิงก์แรกให้)
+- UI: ตัวเลือก “เก็บไฟล์จนครบเวลา” (โหลดซ้ำได้), “ทั้ง playlist”, ปุ่ม “ล้างประวัติ / ลืมเบราว์เซอร์นี้”, อัปเดตสดด้วย SSE (มี fallback poll ช้า ๆ), แสดงชื่อ/ปกทันทีหลัง probe เสร็จ; MP3 ฝังปก+แท็ก, MP4 ฝังแท็ก+ซับไทย/อังกฤษถ้ามี
 - ดาวน์โหลดเฉพาะเนื้อหาที่คุณมีสิทธิ์หรือได้รับอนุญาต — การดึงวิดีโอจาก YouTube อาจขัดกับข้อกำหนดการใช้งานของแพลตฟอร์ม ใช้ส่วนตัวเท่านั้น
 - ไม่อยากดูแลโค้ดเอง? โปรเจกต์สำเร็จรูปที่คล้ายกันคือ [MeTube](https://github.com/alexta69/metube) หรือ [cobalt](https://github.com/imputnet/cobalt) (แต่คิวเป็นไฟล์/ Redis ไม่ใช่ Postgres)

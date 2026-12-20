@@ -253,7 +253,7 @@ legend {
   color: #ffb0dd;
 }
 
-input[type='url'] {
+.url input {
   width: 100%;
   padding: 14px 15px;
   background: rgba(7, 3, 22, 0.72);
@@ -266,13 +266,28 @@ input[type='url'] {
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 
-input[type='url']::placeholder {
+.url input::placeholder {
   color: #8a78b0;
 }
 
-input[type='url']:focus {
+.url input:focus {
   border-color: var(--teal);
   box-shadow: 0 0 0 4px rgba(34, 227, 214, 0.16), 0 0 24px rgba(34, 227, 214, 0.22);
+}
+
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 20px;
+}
+
+.turnstile {
+  margin-top: 14px;
+  min-height: 65px;
+}
+
+.turnstile[hidden] {
+  display: none;
 }
 
 .trim {
@@ -488,6 +503,29 @@ button#submit:disabled {
   align-items: center;
   gap: 10px;
   margin-bottom: 12px;
+}
+
+.forget {
+  margin-left: auto;
+  padding: 6px 12px;
+  background: rgba(7, 3, 22, 0.7);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--muted);
+  font-family: var(--font-thai);
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+
+.forget:hover {
+  border-color: var(--danger);
+  color: #ff8fa3;
+}
+
+.forget:disabled {
+  opacity: 0.5;
+  cursor: progress;
 }
 
 .queue-head h2 {

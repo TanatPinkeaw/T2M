@@ -1,7 +1,20 @@
 import { spawn, spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rm, stat, statfs } from 'node:fs/promises';
 import path from 'node:path';
-import { claimNextJob, completeJob, getJobById, updateJob } from './db.js';
+import {
+  claimNextJob,
+  completeJob,
+  countActiveJobs,
+  countActiveJobsByOwner,
+  createJob,
+  getJobById,
+  removeJob,
+  updateJob,
+} from './db.js';
+import { notifyJobs } from './events.js';
+import { resolvePublicHost } from './net.js';
+import { ensureProxyUrl } from './safe-proxy.js';
 
 const YTDLP = process.env.YTDLP_PATH ?? 'yt-dlp';
 const FFMPEG_DIR = process.env.FFMPEG_PATH ?? '';
@@ -14,7 +27,24 @@ const MAX_HEIGHT = new Set(['2160', '1440', '1080', '720', '480', '360']);
 const MAX_DURATION_MIN = Math.max(0, Number(process.env.MAX_DURATION_MIN ?? 180));
 const MAX_FILE_SIZE_MB = Math.max(0, Number(process.env.MAX_FILE_SIZE_MB ?? 2048));
 const MIN_FREE_DISK_MB = Math.max(0, Number(process.env.MIN_FREE_DISK_MB ?? 1024));
+const MAX_QUEUE = Math.max(0, Number(process.env.MAX_QUEUE ?? 30));
+const PLAYLIST_MAX = Math.max(1, Math.min(50, Number(process.env.PLAYLIST_MAX ?? 10)));
 const POSIX = process.platform !== 'win32';
+
+// Local filtering proxy for yt-dlp (blocks LAN/loopback/metadata targets).
+let PROXY_URL = '';
+function childEnv() {
+  if (!PROXY_URL) return process.env;
+  return {
+    ...process.env,
+    http_proxy: PROXY_URL,
+    https_proxy: PROXY_URL,
+    HTTP_PROXY: PROXY_URL,
+    HTTPS_PROXY: PROXY_URL,
+    no_proxy: '',
+    NO_PROXY: '',
+  };
+}
 
 // yt-dlp needs an external JS runtime to solve YouTube's signature challenges.
 // Node 22+ can do the job and it is already present wherever this app runs —
@@ -161,7 +191,7 @@ function trimWindow(job, info) {
 }
 
 /** Build the yt-dlp arguments for one job. Audio → MP3, video → MP4. */
-export function buildArgs(job, client, range) {
+export function buildArgs(job, client, range, proxyUrl = '') {
   const out = path.join(jobDir(job.id), '%(title).120B.%(ext)s');
   const args = [
     '--no-playlist',
@@ -182,14 +212,18 @@ export function buildArgs(job, client, range) {
   // "Sign in to confirm you're not a bot" blocks on server IPs.
   if (process.env.YTDLP_COOKIES) args.push('--cookies', process.env.YTDLP_COOKIES);
   args.push(...extractorArgsFor(client));
+  if (proxyUrl) args.push('--proxy', proxyUrl);
   // Only the requested section is downloaded; re-encode at the cuts so the
   // start time is exact instead of landing on the previous keyframe.
   if (range) {
     args.push('--download-sections', `*${range.start}-${range.end}`, '--force-keyframes-at-cuts');
   }
+  // Title/artist tags in the file; cover art for MP3; subtitles for MP4.
+  args.push('--embed-metadata');
 
   if (job.format === 'mp3') {
     args.push('-x', '--audio-format', 'mp3', '--audio-quality', '0');
+    args.push('--embed-thumbnail', '--convert-thumbnails', 'jpg');
   } else {
     const h = MAX_HEIGHT.has(job.quality) ? job.quality : '1080';
     args.push(
@@ -197,6 +231,7 @@ export function buildArgs(job, client, range) {
       `bv*[ext=mp4][height<=${h}]+ba[ext=m4a]/b[ext=mp4][height<=${h}]/b[height<=${h}]/b`,
       '--merge-output-format', 'mp4',
     );
+    args.push('--embed-subs', '--sub-langs', 'th.*,en.*');
   }
   args.push('--', job.url);
   return args;
@@ -205,7 +240,7 @@ export function buildArgs(job, client, range) {
 function run(jobId, args, { onLine, collect = false } = {}) {
   return new Promise((resolve, reject) => {
     // Own process group on POSIX so a cancel can kill yt-dlp and ffmpeg together.
-    const child = spawn(YTDLP, args, { windowsHide: true, detached: POSIX });
+    const child = spawn(YTDLP, args, { windowsHide: true, detached: POSIX, env: childEnv() });
     activeChildren.set(jobId, child);
     let stdoutAll = '';
     let stderr = '';
@@ -238,13 +273,97 @@ function run(jobId, args, { onLine, collect = false } = {}) {
   });
 }
 
-function probeArgs(job, client) {
+function probeArgs(job, client, proxyUrl = '') {
   const args = ['--no-playlist', '--no-color', '--skip-download', '--dump-single-json', '--retries', '2'];
   if (useNodeRuntime()) args.push('--js-runtimes', 'node');
   if (process.env.YTDLP_COOKIES) args.push('--cookies', process.env.YTDLP_COOKIES);
   args.push(...extractorArgsFor(client));
+  if (proxyUrl) args.push('--proxy', proxyUrl);
   args.push('--', job.url);
   return args;
+}
+
+/**
+ * Expand a playlist job into up to PLAYLIST_MAX child jobs for the same
+ * browser. Returns true when the parent row was replaced by children.
+ * A link that turns out to be a single video returns false so the parent is
+ * processed normally.
+ */
+async function expandPlaylist(job, proxyUrl) {
+  if (!job.playlist) return false;
+  const probe = await runYoutubeAware(
+    job,
+    (c) => {
+      const args = [
+        '--flat-playlist',
+        '--dump-single-json',
+        '--playlist-end',
+        String(PLAYLIST_MAX + 1),
+        '--skip-download',
+        '--no-warnings',
+        '--no-color',
+        '--retries',
+        '2',
+      ];
+      if (useNodeRuntime()) args.push('--js-runtimes', 'node');
+      if (process.env.YTDLP_COOKIES) args.push('--cookies', process.env.YTDLP_COOKIES);
+      if (proxyUrl) args.push('--proxy', proxyUrl);
+      args.push(...extractorArgsFor(c));
+      args.push('--', job.url);
+      return args;
+    },
+    { collect: true },
+  );
+  let info;
+  try {
+    info = JSON.parse(probe.out.trim().split(/\r?\n/).pop() ?? '');
+  } catch {
+    return false;
+  }
+  if (info?._type !== 'playlist' || !Array.isArray(info.entries)) return false;
+
+  const urls = [];
+  for (const e of info.entries) {
+    if (!e || typeof e !== 'object') continue;
+    let u = null;
+    if (typeof e.webpage_url === 'string' && /^https?:\/\//i.test(e.webpage_url)) u = e.webpage_url;
+    else if (typeof e.url === 'string' && /^https?:\/\//i.test(e.url)) u = e.url;
+    else if (e.id && (isYouTube(job.url) || /^UC[\w-]{20,}$/.test(String(e.id)))) {
+      u = `https://www.youtube.com/watch?v=${e.id}`;
+    }
+    if (u && !urls.includes(u)) urls.push(u);
+    if (urls.length >= PLAYLIST_MAX) break;
+  }
+  if (urls.length <= 1) return false;
+
+  const activeGlobal = await countActiveJobs();
+  const activeOwner = await countActiveJobsByOwner(job.owner);
+  // The parent row is removed after the children are created.
+  const roomOwner = Math.max(0, PLAYLIST_MAX - (activeOwner - 1));
+  const roomGlobal = MAX_QUEUE > 0 ? Math.max(0, MAX_QUEUE - (activeGlobal - 1)) : urls.length;
+  if (Math.min(roomOwner, roomGlobal) <= 0) {
+    throw new Error('คิวเต็ม กรุณารอให้งานเดิมเสร็จก่อน');
+  }
+  let made = 0;
+  for (const url of urls) {
+    if (made >= roomOwner || made >= roomGlobal) break;
+    checkCancelled(job.id);
+    await createJob({
+      id: randomUUID(),
+      url,
+      format: job.format,
+      quality: job.quality,
+      owner: job.owner,
+      start: job.start,
+      end: job.end,
+      keep: job.keep,
+      playlist: false,
+    });
+    made += 1;
+  }
+  await removeJob(job.id);
+  notifyJobs();
+  return true;
 }
 
 const toMB = (bytes) => Number((bytes / 1024 / 1024).toFixed(1));
@@ -390,11 +509,25 @@ function downloadTracker() {
 async function processJob(job) {
   const dir = jobDir(job.id);
   checkCancelled(job.id);
+  PROXY_URL = await ensureProxyUrl();
+
+  if (job.playlist) {
+    if (await expandPlaylist(job, PROXY_URL)) return;
+    checkCancelled(job.id);
+  }
+
+  // Re-check the host right before running: the extractor follows redirects
+  // and resolves DNS on its own, so the proxy blocks private targets too.
+  try {
+    await resolvePublicHost(new URL(job.url).hostname);
+  } catch {
+    throw new Error('ลิงก์ชี้ไปยังเครือข่ายภายใน/localhost หรือหาโดเมนไม่เจอ');
+  }
   await ensureDiskSpace();
 
   // Cheap metadata probe first: reject live streams and over-long clips
   // before any media bytes are downloaded.
-  const probed = await runYoutubeAware(job, (c) => probeArgs(job, c), { collect: true });
+  const probed = await runYoutubeAware(job, (c) => probeArgs(job, c, PROXY_URL), { collect: true });
   const probeOut = probed.out;
   checkCancelled(job.id);
   let probeInfo = null;
@@ -406,6 +539,22 @@ async function processJob(job) {
   const { approx, range } = checkLimits(probeInfo, job);
   if (range && range.end == null) {
     throw new Error('อ่านความยาวคลิปไม่ได้ จึงตัดช่วงเวลาแบบไม่ระบุเวลาจบไม่ได้');
+  }
+  // Show the real title / thumbnail while the file is still downloading.
+  if (probeInfo) {
+    const early = {};
+    if (typeof probeInfo.title === 'string' && probeInfo.title.trim()) {
+      early.title = probeInfo.title.trim().slice(0, 300);
+    }
+    if (typeof probeInfo.thumbnail === 'string' && /^https?:\/\//i.test(probeInfo.thumbnail)) {
+      early.thumbnail = probeInfo.thumbnail;
+    }
+    const earlyDur = range?.length != null ? range.length : Number(probeInfo.duration);
+    if (Number.isFinite(earlyDur) && earlyDur > 0) early.duration = Math.round(earlyDur);
+    if (Object.keys(early).length > 0) {
+      await updateJob(job.id, early).catch(() => {});
+      notifyJobs();
+    }
   }
   if (approx > 0) await ensureDiskSpace(approx);
   await mkdir(dir, { recursive: true });
@@ -424,7 +573,9 @@ async function processJob(job) {
     const now = Date.now();
     if (now - lastWrite < 600) return; // เขียน DB ~ไม่เกิน 1.6 ครั้ง/วิ
     lastWrite = now;
-    updateJob(job.id, { progress: pct }).catch(() => {});
+    updateJob(job.id, { progress: pct })
+      .then(notifyJobs)
+      .catch(() => {});
   };
 
   const dl = downloadTracker();
@@ -494,7 +645,7 @@ async function processJob(job) {
 
   try {
     checkCancelled(job.id);
-    await runYoutubeAware(job, (c) => buildArgs(job, c, range), { onLine }, probed.client);
+    await runYoutubeAware(job, (c) => buildArgs(job, c, range, PROXY_URL), { onLine }, probed.client);
   } finally {
     clearInterval(ticker);
   }
@@ -502,7 +653,14 @@ async function processJob(job) {
   const files = await readdir(dir);
   const media = [];
   for (const name of files) {
-    if (name.endsWith('.info.json') || name.endsWith('.part') || name.endsWith('.ytdl')) continue;
+    if (
+      name.endsWith('.info.json') ||
+      name.endsWith('.part') ||
+      name.endsWith('.ytdl') ||
+      /\.(vtt|srt|ass|lrc|jpg|jpeg|png|webp)$/i.test(name)
+    ) {
+      continue;
+    }
     const full = path.join(dir, name);
     const st = await stat(full);
     if (st.isFile()) media.push({ full, size: Number(st.size) });
@@ -546,6 +704,7 @@ async function processJob(job) {
     fileSize: file.size,
     ttlSeconds: FILE_TTL_MIN * 60,
   });
+  notifyJobs();
 }
 
 function startLoop(intervalMs) {
@@ -558,6 +717,7 @@ function startLoop(intervalMs) {
     try {
       const job = await claimNextJob();
       if (job) {
+        notifyJobs(); // queue positions changed for everyone else too
         runningJobs.add(job.id);
         try {
           await processJob(job);
@@ -570,6 +730,7 @@ function startLoop(intervalMs) {
               progress: 0,
               error: String(err.message ?? err).slice(0, 500),
             });
+            notifyJobs();
           }
           await rm(jobDir(job.id), { recursive: true, force: true }).catch(() => {});
         } finally {

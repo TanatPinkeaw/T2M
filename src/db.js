@@ -62,12 +62,14 @@ async function migrate() {
   // only to the browser that submitted it.
   await q(`
     ALTER TABLE jobs
-      ADD COLUMN IF NOT EXISTS file_name    text,
-      ADD COLUMN IF NOT EXISTS expires_at   timestamptz,
-      ADD COLUMN IF NOT EXISTS delivered_at timestamptz,
-      ADD COLUMN IF NOT EXISTS owner        text,
-      ADD COLUMN IF NOT EXISTS start_seconds integer,
-      ADD COLUMN IF NOT EXISTS end_seconds   integer;
+      ADD COLUMN IF NOT EXISTS file_name      text,
+      ADD COLUMN IF NOT EXISTS expires_at     timestamptz,
+      ADD COLUMN IF NOT EXISTS delivered_at   timestamptz,
+      ADD COLUMN IF NOT EXISTS owner          text,
+      ADD COLUMN IF NOT EXISTS start_seconds   integer,
+      ADD COLUMN IF NOT EXISTS end_seconds     integer,
+      ADD COLUMN IF NOT EXISTS keep           boolean NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS playlist       boolean NOT NULL DEFAULT false;
   `);
   await q(`CREATE INDEX IF NOT EXISTS jobs_queue_idx ON jobs (status, created_at);`);
   await q(`CREATE INDEX IF NOT EXISTS jobs_expiry_idx ON jobs (expires_at) WHERE expires_at IS NOT NULL;`);
@@ -82,13 +84,23 @@ export function q(text, params) {
 export const COLUMNS = `id, url, format, quality, status, progress, title, duration,
   thumbnail, file_size AS "fileSize", error, expires_at AS "expiresAt",
   delivered_at AS "deliveredAt", created_at AS "createdAt",
-  start_seconds AS "start", end_seconds AS "end"`;
+  start_seconds AS "start", end_seconds AS "end", keep, playlist`;
 
-export async function createJob({ id, url, format, quality, owner, start = null, end = null }) {
+export async function createJob({
+  id,
+  url,
+  format,
+  quality,
+  owner,
+  start = null,
+  end = null,
+  keep = false,
+  playlist = false,
+}) {
   const { rows } = await q(
-    `INSERT INTO jobs (id, url, format, quality, owner, start_seconds, end_seconds)
-     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${COLUMNS}`,
-    [id, url, format, quality, owner, start, end],
+    `INSERT INTO jobs (id, url, format, quality, owner, start_seconds, end_seconds, keep, playlist)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING ${COLUMNS}`,
+    [id, url, format, quality, owner, start, end, keep, playlist],
   );
   return rows[0];
 }
@@ -101,16 +113,35 @@ export async function countActiveJobs() {
   return Number(rows[0]?.n ?? 0);
 }
 
+/** Jobs waiting or running right now for one browser (used for the fairness cap). */
+export async function countActiveJobsByOwner(owner) {
+  const { rows } = await q(
+    `SELECT count(*)::int AS n FROM jobs
+      WHERE owner = $1 AND status IN ('queued', 'processing')`,
+    [owner],
+  );
+  return Number(rows[0]?.n ?? 0);
+}
+
 /** Same owner's job with the same source + format + quality already queued/running. */
-export async function findActiveDuplicate({ url, format, quality, owner, start = null, end = null }) {
+export async function findActiveDuplicate({
+  url,
+  format,
+  quality,
+  owner,
+  start = null,
+  end = null,
+  playlist = false,
+}) {
   const { rows } = await q(
     `SELECT ${COLUMNS} FROM jobs
       WHERE url = $1 AND format = $2 AND quality = $3 AND owner = $4
         AND start_seconds IS NOT DISTINCT FROM $5
         AND end_seconds IS NOT DISTINCT FROM $6
+        AND playlist = $7
         AND status IN ('queued', 'processing')
       ORDER BY created_at LIMIT 1`,
-    [url, format, quality, owner, start, end],
+    [url, format, quality, owner, start, end, playlist],
   );
   return rows[0] ?? null;
 }
@@ -135,23 +166,35 @@ export async function getJob(id, owner) {
 
 /** Worker-side lookup; ignores the owner so any worker can finish any job. */
 export async function getJobById(id) {
-  const { rows } = await q(`SELECT ${COLUMNS}, file_name FROM jobs WHERE id = $1`, [id]);
+  const { rows } = await q(
+    `SELECT ${COLUMNS}, file_name, owner FROM jobs WHERE id = $1`,
+    [id],
+  );
   return rows[0] ?? null;
 }
 
-/** Atomically take the oldest queued job. Safe with several workers running. */
+/**
+ * Atomically take the next queued job. Owners with fewer jobs running right
+ * now go first (round-robin between browsers), so one browser's long queue
+ * cannot keep the workers away from everybody else.
+ */
 export async function claimNextJob() {
   const { rows } = await q(`
     UPDATE jobs
        SET status = 'processing', progress = 0, error = NULL, updated_at = now()
      WHERE id = (
-             SELECT id FROM jobs
-              WHERE status = 'queued'
-              ORDER BY created_at
+             SELECT j.id FROM jobs j
+              WHERE j.status = 'queued'
+              ORDER BY (
+                         SELECT count(*) FROM jobs p
+                          WHERE p.status = 'processing'
+                            AND p.owner IS NOT DISTINCT FROM j.owner
+                       ) ASC,
+                       j.created_at ASC
                 FOR UPDATE SKIP LOCKED
               LIMIT 1
            )
-    RETURNING ${COLUMNS}
+    RETURNING ${COLUMNS}, owner
   `);
   return rows[0] ?? null;
 }
@@ -212,6 +255,27 @@ export async function expiredFileJobs() {
 
 export async function removeJob(id) {
   await q(`DELETE FROM jobs WHERE id = $1`, [id]);
+}
+
+/** Forget this browser: remove every job it owns. */
+export async function deleteJobsByOwner(owner) {
+  const { rows } = await q(
+    `DELETE FROM jobs WHERE owner = $1 RETURNING id, status, file_name`,
+    [owner],
+  );
+  return rows;
+}
+
+/** Old finished/error rows (URLs, titles) are removed after N days. */
+export async function pruneOldJobs(days) {
+  const { rows } = await q(
+    `DELETE FROM jobs
+      WHERE status IN ('done', 'error')
+        AND updated_at < now() - make_interval(days => $1)
+      RETURNING id`,
+    [days],
+  );
+  return rows.map((r) => r.id);
 }
 
 /** A worker that died mid-job leaves rows stuck in 'processing'. Put them back. */

@@ -22,8 +22,11 @@ services:
     restart: unless-stopped
     init: true
     mem_limit: 512m
+    pids_limit: 256
     security_opt:
       - no-new-privileges:true
+    cap_drop:
+      - ALL
 
   app:
     build: .
@@ -44,20 +47,32 @@ services:
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
       MAX_QUEUE: ${MAX_QUEUE:-30}
+      OWNER_MAX_ACTIVE: ${OWNER_MAX_ACTIVE:-2}
+      PLAYLIST_MAX: ${PLAYLIST_MAX:-10}
       JOB_RATE_LIMIT: ${JOB_RATE_LIMIT:-20}
       JOB_RATE_WINDOW_MIN: ${JOB_RATE_WINDOW_MIN:-10}
+      JOB_RETENTION_DAYS: ${JOB_RETENTION_DAYS:-7}
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
+      TURNSTILE_SECRET_KEY: ${TURNSTILE_SECRET_KEY:-}
       YTDLP_POT_URL: http://pot:4416
       PORT: "8080"
       TZ: ${TZ:-Asia/Bangkok}
     ports:
       - "${APP_PORT:-8080}:8080"
-    # ไฟล์ถูกใช้ชั่วคราวแล้วลบทิ้ง — ไม่ต้องมี volume ถาวร
-    # ถ้าอยากให้ไฟล์อยู่ใน RAM ล้วนๆ ใช้ tmpfs แทน volumes (ต้องมี RAM พอ:
-    # คลิป 1 ชม.@1080p ≈ 1-2 GB)
+    # ไฟล์ถูกใช้ชั่วคราวแล้วลบทิ้ง — ห้ามให้ container เขียนนอก /data/tmp
     volumes:
       - tmp:/data/tmp
-    # tmpfs:
-    #   - /data/tmp:size=2g
+    mem_limit: 2g
+    cpus: 2.0
+    pids_limit: 512
+    read_only: true
+    tmpfs:
+      - /tmp:size=128m,mode=1777
+      - /home/node/.cache:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
 
 volumes:
   pgdata:
