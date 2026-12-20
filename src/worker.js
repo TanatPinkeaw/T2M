@@ -30,6 +30,7 @@ const MAX_FILE_SIZE_MB = Math.max(0, Number(process.env.MAX_FILE_SIZE_MB ?? 2048
 const MIN_FREE_DISK_MB = Math.max(0, Number(process.env.MIN_FREE_DISK_MB ?? 1024));
 const MAX_QUEUE = Math.max(0, Number(process.env.MAX_QUEUE ?? 30));
 const PLAYLIST_MAX = Math.max(1, Math.min(50, Number(process.env.PLAYLIST_MAX ?? 10)));
+const OWNER_MAX_ACTIVE = Math.max(0, Number(process.env.OWNER_MAX_ACTIVE ?? 2));
 const POSIX = process.platform !== 'win32';
 
 // Local filtering proxy for yt-dlp (blocks LAN/loopback/metadata targets).
@@ -341,8 +342,11 @@ async function expandPlaylist(job, proxyUrl) {
   await withJobLock(async () => {
     const activeGlobal = await countActiveJobs();
     const activeOwner = await countActiveJobsByOwner(job.owner);
-    // The parent row is removed after the children are created.
-    const roomOwner = Math.max(0, PLAYLIST_MAX - (activeOwner - 1));
+    // The parent row is removed after the children are created, so it frees
+    // one slot. Children must respect both the playlist limit and the same
+    // per-browser cap as normal submits (OWNER_MAX_ACTIVE; 0 = no cap).
+    const ownerCap = OWNER_MAX_ACTIVE > 0 ? OWNER_MAX_ACTIVE : urls.length;
+    const roomOwner = Math.max(0, ownerCap - (activeOwner - 1));
     const roomGlobal = MAX_QUEUE > 0 ? Math.max(0, MAX_QUEUE - (activeGlobal - 1)) : urls.length;
     if (Math.min(roomOwner, roomGlobal) <= 0) {
       throw new Error('คิวเต็ม กรุณารอให้งานเดิมเสร็จก่อน');

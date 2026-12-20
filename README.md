@@ -79,7 +79,7 @@ installed. To use a real server instead:
 | `WORKER_CONCURRENCY` | `2` | Number of jobs that can convert at the same time |
 | `MAX_QUEUE` | `30` | Maximum queued + running jobs; new submits get `429` when full (`0` = no cap) |
 | `OWNER_MAX_ACTIVE` | `2` | Max queued + running jobs per browser; extra submits get `429` (`0` = no cap) |
-| `PLAYLIST_MAX` | `10` | Max videos queued from one playlist link |
+| `PLAYLIST_MAX` | `10` | Max videos queued from one playlist link (also limited by `OWNER_MAX_ACTIVE`) |
 | `JOB_RATE_LIMIT` | `20` | Max new jobs per client IP per window (`0` = no limit) |
 | `JOB_RATE_WINDOW_MIN` | `10` | Rate-limit window in minutes |
 | `JOB_RETENTION_DAYS` | `7` | Delete finished/failed job rows older than this (`0` = keep forever) |
@@ -104,7 +104,7 @@ installed. To use a real server instead:
 
 **Clip trimming.** Optional `start` and `end` limit the conversion to one part of the video (seconds, `mm:ss` or `hh:mm:ss`; leave `end` empty to go to the end of the clip). yt-dlp downloads only that section (`--download-sections` with `--force-keyframes-at-cuts`, so cuts are exact). The duration and size caps apply to the selected range, not the whole source video. A trimmed job shows its range (`✂ 0:30–1:45`) in the list.
 
-**Queue fairness and limits.** Each browser can hold at most `OWNER_MAX_ACTIVE` queued/running jobs, and the worker claims the next job from the browser with the fewest running jobs first (round-robin), so one person's long queue cannot block everybody else. `keep: true` keeps a finished file downloadable until `FILE_TTL_MIN` instead of deleting it after the first download. `playlist: true` expands a playlist link on the worker into up to `PLAYLIST_MAX` child jobs for the same browser (a playlist with >10 items queues the first 10). Finished/failed rows are pruned after `JOB_RETENTION_DAYS`.
+**Queue fairness and limits.** Each browser can hold at most `OWNER_MAX_ACTIVE` queued/running jobs, and the worker claims the next job from the browser with the fewest running jobs first (round-robin), so one person's long queue cannot block everybody else. `keep: true` keeps a finished file downloadable until `FILE_TTL_MIN` instead of deleting it after the first download. `playlist: true` expands a playlist link on the worker into child jobs for the same browser, capped by both `PLAYLIST_MAX` and the browser's remaining `OWNER_MAX_ACTIVE` slots, so one browser never holds more queued/running jobs than the cap (with defaults 2, a playlist queues at most 2 clips at a time and the first items win; `OWNER_MAX_ACTIVE=0` lets it queue up to `PLAYLIST_MAX`). Finished/failed rows are pruned after `JOB_RETENTION_DAYS`.
 
 **Per-browser isolation.** The first API request sets an `HttpOnly` cookie (`t2m_client`, random 192-bit value). Every job stores a SHA-256 of that value as its owner, and each route only sees jobs owned by the caller: `/api/jobs` lists only your jobs, and another browser that guesses a job id gets `404` for the status, the file and delete. Clearing cookies or using another browser hides the old jobs (they are still cleaned up by TTL). Rows created before this feature (no owner) are not shown to any browser.
 
@@ -236,7 +236,7 @@ DB_DRIVER=pglite TMP_DIR=./tmp npm start   # Postgres แบบ embedded (PGlite
 
 **ตัดช่วงเวลาคลิป:** ใส่ `start` และ/หรือ `end` เพื่อแปลงแค่ช่วงที่เลือก (วินาที, `mm:ss` หรือ `hh:mm:ss`; เว้น `end` ว่าง = ถึงจบคลิป) worker ส่ง `--download-sections` พร้อม `--force-keyframes-at-cuts` ให้ yt-dlp ⇒ ดาวน์โหลดเฉพาะช่วงนั้นและจุดตัดแม่นยำ · เพดานความยาว/ขนาดไฟล์คิดจากช่วงที่เลือก ไม่ใช่ความยาวคลิปเต็ม · รายการงานแสดงช่วงเป็น `✂ 0:30–1:45`
 
-**ความเป็นธรรมในคิว:** แต่ละเบราว์เซอร์มีงานรอ+กำลังทำได้สูงสุด `OWNER_MAX_ACTIVE` งาน และ worker จะหยิบงานจากเจ้าของที่มีงานกำลังทำน้อยที่สุดก่อน (สลับกันไป) ⇒ คิวยาวของคนเดียวไม่บล็อกคนอื่น · `keep: true` เก็บไฟล์ไว้ให้โหลดซ้ำได้จนครบ `FILE_TTL_MIN` (ค่าปกติลบหลังโหลดครั้งแรก) · `playlist: true` ให้ worker แตก playlist เป็นงานย่อยสูงสุด `PLAYLIST_MAX` คลิป (เกิน 10 เอาสิบแรก) · แถวที่เสร็จ/พลาดแล้วถูกลบหลัง `JOB_RETENTION_DAYS`
+**ความเป็นธรรมในคิว:** แต่ละเบราว์เซอร์มีงานรอ+กำลังทำได้สูงสุด `OWNER_MAX_ACTIVE` งาน และ worker จะหยิบงานจากเจ้าของที่มีงานกำลังทำน้อยที่สุดก่อน (สลับกันไป) ⇒ คิวยาวของคนเดียวไม่บล็อกคนอื่น · `keep: true` เก็บไฟล์ไว้ให้โหลดซ้ำได้จนครบ `FILE_TTL_MIN` (ค่าปกติลบหลังโหลดครั้งแรก) · `playlist: true` ให้ worker แตก playlist เป็นงานย่อยของเบราว์เซอร์เดียวกัน โดยจำกัดทั้ง `PLAYLIST_MAX` และจำนวนช่องว่างที่เหลือของ `OWNER_MAX_ACTIVE` ⇒ เบราว์เซอร์เดียวมีงานรอ+กำลังทำไม่เกินเพดาน (ค่าปกติ 2 ⇒ playlist เข้าคิวได้ครั้งละไม่เกิน 2 คลิป โดยเอาคลิปแรก ๆ ก่อน; ถ้าตั้ง `OWNER_MAX_ACTIVE=0` จะได้ถึง `PLAYLIST_MAX`) · แถวที่เสร็จ/พลาดแล้วถูกลบหลัง `JOB_RETENTION_DAYS`
 
 **แยกงานตามเบราว์เซอร์:** คำขอ API ครั้งแรกจะได้คุกกี้ `t2m_client` (ค่าสุ่ม 192 บิต, `HttpOnly`) ระบบเก็บแค่ SHA-256 ของค่านั้นไว้กับงานแต่ละรายการ ⇒ `/api/jobs` เห็นแค่งานของตัวเอง และเบราว์เซอร์อื่นที่เดา id ได้จะได้ `404` ทั้งตอนดูสถานะ ดาวน์โหลด และลบ ถ้าลบคุกกี้/เปลี่ยนเบราว์เซอร์ รายการเก่าจะหายไป (ไฟล์ยังถูกลบตาม TTL) ส่วนงานเก่าก่อนมีฟีเจอร์นี้ (ไม่มีเจ้าของ) จะไม่แสดงกับใคร
 
@@ -259,7 +259,7 @@ DB_DRIVER=pglite TMP_DIR=./tmp npm start   # Postgres แบบ embedded (PGlite
 | `WORKER_CONCURRENCY` | `2` | จำนวนงานที่แปลงพร้อมกัน |
 | `MAX_QUEUE` | `30` | จำนวนงานรอ+กำลังทำสูงสุด (เกินแล้วได้ `429`; `0` = ไม่จำกัด) |
 | `OWNER_MAX_ACTIVE` | `2` | จำนวนงานรอ+กำลังทำสูงสุดต่อเบราว์เซอร์ (`0` = ไม่จำกัด) |
-| `PLAYLIST_MAX` | `10` | จำนวนคลิปสูงสุดที่แตกจาก playlist หนึ่งลิงก์ |
+| `PLAYLIST_MAX` | `10` | จำนวนคลิปสูงสุดที่แตกจาก playlist หนึ่งลิงก์ (ยังถูกจำกัดด้วย `OWNER_MAX_ACTIVE`) |
 | `JOB_RATE_LIMIT` | `20` | จำนวนงานใหม่สูงสุดต่อ IP ต่อช่วงเวลา (`0` = ไม่จำกัด) |
 | `JOB_RATE_WINDOW_MIN` | `10` | ช่วงเวลาของ rate limit (นาที) |
 | `JOB_RETENTION_DAYS` | `7` | ลบแถวงานที่เสร็จ/พลาดแล้วเมื่อเกิน N วัน (`0` = เก็บตลอด) |

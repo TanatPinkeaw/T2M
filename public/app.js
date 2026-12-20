@@ -129,8 +129,10 @@ async function loadConfig() {
     const cfg = await res.json();
     if (cfg.turnstileSiteKey) initTurnstile(cfg.turnstileSiteKey);
     if (playlistInput && cfg.playlistMax) {
+      const ownerCap = cfg.ownerMaxActive > 0 ? cfg.ownerMaxActive : cfg.playlistMax;
+      const cap = Math.min(cfg.playlistMax, ownerCap);
       playlistInput.closest('label')?.querySelector('span')?.replaceChildren(
-        document.createTextNode(`ทั้ง playlist (สูงสุด ${cfg.playlistMax} คลิป)`),
+        document.createTextNode(`ทั้ง playlist (สูงสุด ${cap} คลิป)`),
       );
     }
   } catch {
