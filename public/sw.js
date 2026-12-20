@@ -1,7 +1,7 @@
 /* Minimal service worker: network first, fall back to the cached shell when offline.
    Never caches /api responses (jobs are private and must stay fresh). */
-const CACHE = 't2m-shell-v2';
-const SHELL = ['/', '/style.css?v=4', '/app.js?v=5', '/img/vice-hero.jpg', '/img/vice-skyline.jpg'];
+const CACHE = 't2m-shell-v3';
+const SHELL = ['/', '/style.css?v=4', '/app.js?v=6', '/img/vice-hero.jpg', '/img/vice-skyline.jpg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

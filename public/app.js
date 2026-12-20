@@ -229,6 +229,7 @@ list.addEventListener('click', async (e) => {
     again.disabled = true;
     try {
       await createJob(payload);
+      hint.textContent = 'ส่งงานใหม่อีกครั้งแล้ว';
       await refresh();
     } catch (err) {
       hint.textContent = err.message;
@@ -337,7 +338,7 @@ function row(job, queuePos) {
       : job.status === 'done'
         ? LABEL[file]
         : job.status === 'queued'
-          ? `รอคิว #${queuePos ?? 1}`
+          ? `รอคิว #${job.queuePosition ?? queuePos ?? 1}`
           : (LABEL[job.status] ?? job.status);
   actions.append(pill);
 
@@ -353,6 +354,7 @@ function row(job, queuePos) {
     again.type = 'button';
     again.dataset.id = job.id;
     again.textContent = job.status === 'error' ? 'ลองใหม่' : 'แปลงใหม่';
+    again.title = job.status === 'error' ? 'ส่งงานเดิมอีกครั้ง' : 'แปลงไฟล์เดิมอีกครั้ง';
     actions.append(again);
   }
 

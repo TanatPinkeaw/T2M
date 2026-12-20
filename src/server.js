@@ -12,6 +12,7 @@ import {
   expiredFileJobs,
   findActiveDuplicate,
   getJob,
+  getQueuePositions,
   initDb,
   listJobs,
   markDelivered,
@@ -292,6 +293,18 @@ app.get('/api/config', (_req, res) => {
   });
 });
 
+// Attach `queuePosition` to queued jobs so the UI can show the real place in
+// the shared queue (not just the caller's own jobs).
+async function withQueuePositions(jobs) {
+  const list = Array.isArray(jobs) ? jobs : [jobs];
+  if (!list.some((j) => j && j.status === 'queued')) return jobs;
+  const pos = await getQueuePositions();
+  for (const job of list) {
+    if (job && job.status === 'queued') job.queuePosition = pos.get(job.id) ?? 1;
+  }
+  return jobs;
+}
+
 // Server-Sent Events: the page gets the job list as soon as anything changes
 // instead of polling /api/jobs every two seconds.
 app.get('/api/events', async (req, res) => {
@@ -307,7 +320,7 @@ app.get('/api/events', async (req, res) => {
   const send = async () => {
     if (closed) return;
     try {
-      const jobs = await listJobs(req.owner);
+      const jobs = await withQueuePositions(await listJobs(req.owner));
       if (!closed) res.write(`event: jobs\ndata: ${JSON.stringify(jobs)}\n\n`);
     } catch {
       /* next change will retry */
@@ -338,7 +351,7 @@ app.get('/api/events', async (req, res) => {
 
 app.get('/api/jobs', async (req, res, next) => {
   try {
-    res.json(await listJobs(req.owner));
+    res.json(await withQueuePositions(await listJobs(req.owner)));
   } catch (err) {
     next(err);
   }
@@ -349,7 +362,7 @@ app.get('/api/jobs/:id', async (req, res, next) => {
     const job = await getJob(req.params.id, req.owner);
     if (!job) return res.status(404).json({ error: 'not found' });
     const { file_name: _name, ...pub } = job;
-    res.json(pub);
+    res.json(await withQueuePositions(pub));
   } catch (err) {
     next(err);
   }
@@ -450,7 +463,7 @@ app.post('/api/jobs', async (req, res, next) => {
     });
     if (result.retryAfter) res.setHeader('Retry-After', String(result.retryAfter));
     if (result.status === 201) notifyJobs();
-    res.status(result.status).json(result.body);
+    res.status(result.status).json(await withQueuePositions(result.body));
   } catch (err) {
     next(err);
   }

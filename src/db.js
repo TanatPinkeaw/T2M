@@ -123,6 +123,16 @@ export async function countActiveJobsByOwner(owner) {
   return Number(rows[0]?.n ?? 0);
 }
 
+/** Positions of all queued jobs in submit order (1 = next in the global queue). */
+export async function getQueuePositions() {
+  const { rows } = await q(
+    `SELECT id FROM jobs WHERE status = 'queued' ORDER BY created_at ASC, id ASC`,
+  );
+  const pos = new Map();
+  rows.forEach((row, i) => pos.set(row.id, i + 1));
+  return pos;
+}
+
 /** Same owner's job with the same source + format + quality already queued/running. */
 export async function findActiveDuplicate({
   url,
