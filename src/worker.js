@@ -52,12 +52,11 @@ function useProgressTemplate() {
 const POT_URL = process.env.YTDLP_POT_URL ?? '';
 // YouTube bot walls are flaky per client: try the default client first, then
 // fall back to others (each attempt gets a fresh request).
-const YT_FALLBACK_CLIENTS = (process.env.YTDLP_YT_CLIENTS ?? 'default,tv_embedded,android_vr,ios')
+const YT_FALLBACK_CLIENTS = (process.env.YTDLP_YT_CLIENTS ?? 'default,tv_embedded,android_vr,ios,web_safari,mweb')
   .split(',')
   .map((s) => s.trim())
   .filter(Boolean);
 const YT_HOSTS = /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i;
-const BOT_CHECK_RE = /sign in to confirm|not a bot|login_required|cookies/i;
 
 function isYouTube(url) {
   try {
@@ -90,7 +89,9 @@ async function runYoutubeAware(job, makeArgs, opts = {}, preferClient) {
       return { out, client };
     } catch (err) {
       lastErr = err;
-      if (!isYouTube(job.url) || !BOT_CHECK_RE.test(String(err.message ?? err))) throw err;
+      // YouTube failures are client/IP dependent (bot check, 403, DRM); try the
+      // next client instead of giving up on the first one. Other sites fail fast.
+      if (!isYouTube(job.url) || cancelledJobs.has(job.id)) throw err;
     }
   }
   throw lastErr;

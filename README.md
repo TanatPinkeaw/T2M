@@ -81,7 +81,7 @@ installed. To use a real server instead:
 | `JOB_RATE_LIMIT` | `20` | Max new jobs per client IP per window (`0` = no limit) |
 | `JOB_RATE_WINDOW_MIN` | `10` | Rate-limit window in minutes |
 | `YTDLP_POT_URL` | – | Base URL of the `bgutil-ytdlp-pot-provider` sidecar, e.g. `http://pot:4416` |
-| `YTDLP_YT_CLIENTS` | `default,tv_embedded,android_vr,ios` | YouTube player clients tried in order when a bot check hits |
+| `YTDLP_YT_CLIENTS` | `default,tv_embedded,android_vr,ios,web_safari,mweb` | YouTube player clients tried in order when an attempt fails |
 
 ## API
 
@@ -230,7 +230,7 @@ DB_DRIVER=pglite TMP_DIR=./tmp npm start   # Postgres แบบ embedded (PGlite
 | `JOB_RATE_LIMIT` | `20` | จำนวนงานใหม่สูงสุดต่อ IP ต่อช่วงเวลา (`0` = ไม่จำกัด) |
 | `JOB_RATE_WINDOW_MIN` | `10` | ช่วงเวลาของ rate limit (นาที) |
 | `YTDLP_POT_URL` | – | URL ของ sidecar `bgutil-ytdlp-pot-provider` เช่น `http://pot:4416` |
-| `YTDLP_YT_CLIENTS` | `default,tv_embedded,android_vr,ios` | รายชื่อ YouTube player client ที่ลองเรียงลำดับเมื่อเจอ bot check |
+| `YTDLP_YT_CLIENTS` | `default,tv_embedded,android_vr,ios,web_safari,mweb` | รายชื่อ YouTube player client ที่ลองเรียงลำดับเมื่อโหลดไม่สำเร็จ |
 
 ### ข้อควรรู้
 
