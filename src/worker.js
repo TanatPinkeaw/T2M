@@ -49,6 +49,53 @@ function useProgressTemplate() {
   return progressTemplateSupported;
 }
 
+const POT_URL = process.env.YTDLP_POT_URL ?? '';
+// YouTube bot walls are flaky per client: try the default client first, then
+// fall back to others (each attempt gets a fresh request).
+const YT_FALLBACK_CLIENTS = (process.env.YTDLP_YT_CLIENTS ?? 'default,tv_embedded,android_vr,ios')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+const YT_HOSTS = /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/i;
+const BOT_CHECK_RE = /sign in to confirm|not a bot|login_required|cookies/i;
+
+function isYouTube(url) {
+  try {
+    return YT_HOSTS.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/** Extra yt-dlp args: PO token provider (if configured) and YouTube client. */
+function extractorArgsFor(client) {
+  const args = [];
+  if (POT_URL) args.push('--extractor-args', `youtubepot-bgutilhttp:base_url=${POT_URL}`);
+  if (client && client !== 'default') args.push('--extractor-args', `youtube:player_client=${client}`);
+  return args;
+}
+
+/**
+ * Run yt-dlp for a job; for YouTube bot/login errors retry with other player
+ * clients. `preferClient` (from the probe) is tried first.
+ */
+async function runYoutubeAware(job, makeArgs, opts = {}, preferClient) {
+  const base = isYouTube(job.url) ? YT_FALLBACK_CLIENTS : ['default'];
+  const clients = preferClient ? [preferClient, ...base.filter((c) => c !== preferClient)] : base;
+  let lastErr;
+  for (const client of clients) {
+    checkCancelled(job.id);
+    try {
+      const out = await run(job.id, makeArgs(client), opts);
+      return { out, client };
+    } catch (err) {
+      lastErr = err;
+      if (!isYouTube(job.url) || !BOT_CHECK_RE.test(String(err.message ?? err))) throw err;
+    }
+  }
+  throw lastErr;
+}
+
 export const jobDir = (id) => path.join(TMP_DIR, id);
 
 const runningJobs = new Set();
@@ -85,7 +132,7 @@ function checkCancelled(id) {
 }
 
 /** Build the yt-dlp arguments for one job. Audio → MP3, video → MP4. */
-export function buildArgs(job) {
+export function buildArgs(job, client) {
   const out = path.join(jobDir(job.id), '%(title).120B.%(ext)s');
   const args = [
     '--no-playlist',
@@ -105,6 +152,7 @@ export function buildArgs(job) {
   // Optional: a cookies.txt exported from a logged-in browser beats YouTube's
   // "Sign in to confirm you're not a bot" blocks on server IPs.
   if (process.env.YTDLP_COOKIES) args.push('--cookies', process.env.YTDLP_COOKIES);
+  args.push(...extractorArgsFor(client));
 
   if (job.format === 'mp3') {
     args.push('-x', '--audio-format', 'mp3', '--audio-quality', '0');
@@ -156,9 +204,11 @@ function run(jobId, args, { onLine, collect = false } = {}) {
   });
 }
 
-function probeArgs(job) {
+function probeArgs(job, client) {
   const args = ['--no-playlist', '--no-color', '--skip-download', '--dump-single-json', '--retries', '2'];
+  if (useNodeRuntime()) args.push('--js-runtimes', 'node');
   if (process.env.YTDLP_COOKIES) args.push('--cookies', process.env.YTDLP_COOKIES);
+  args.push(...extractorArgsFor(client));
   args.push('--', job.url);
   return args;
 }
@@ -297,7 +347,8 @@ async function processJob(job) {
 
   // Cheap metadata probe first: reject live streams and over-long clips
   // before any media bytes are downloaded.
-  const probeOut = await run(job.id, probeArgs(job), { collect: true });
+  const probed = await runYoutubeAware(job, (c) => probeArgs(job, c), { collect: true });
+  const probeOut = probed.out;
   checkCancelled(job.id);
   let probeInfo = null;
   try {
@@ -393,7 +444,7 @@ async function processJob(job) {
 
   try {
     checkCancelled(job.id);
-    await run(job.id, buildArgs(job), { onLine });
+    await runYoutubeAware(job, (c) => buildArgs(job, c), { onLine }, probed.client);
   } finally {
     clearInterval(ticker);
   }
@@ -445,7 +496,7 @@ async function processJob(job) {
   });
 }
 
-export function startWorker({ intervalMs = 1500 } = {}) {
+function startLoop(intervalMs) {
   let running = false;
   let stopped = false;
 
@@ -488,6 +539,14 @@ export function startWorker({ intervalMs = 1500 } = {}) {
     stopped = true;
     clearInterval(timer);
   };
+}
+
+/** Start N parallel worker loops; claimNextJob is atomic, so they never share a job. */
+export function startWorker({ intervalMs = 1500, concurrency } = {}) {
+  const n = Math.max(1, Math.floor(concurrency ?? Number(process.env.WORKER_CONCURRENCY ?? 2)));
+  const stops = [];
+  for (let i = 0; i < n; i++) stops.push(startLoop(intervalMs + i * 120));
+  return () => stops.forEach((stop) => stop());
 }
 
 export { TMP_DIR };

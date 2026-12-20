@@ -15,12 +15,24 @@ services:
       timeout: 5s
       retries: 10
 
+  # YouTube PO token provider: yt-dlp mints PO tokens here instead of
+  # tripping the "Sign in to confirm you're not a bot" wall.
+  pot:
+    image: brainicism/bgutil-ytdlp-pot-provider:2.0.2
+    restart: unless-stopped
+    init: true
+    mem_limit: 512m
+    security_opt:
+      - no-new-privileges:true
+
   app:
     build: .
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
+      pot:
+        condition: service_started
     environment:
       DATABASE_URL: postgres://tube2media:${POSTGRES_PASSWORD:-tube2media}@db:5432/tube2media
       # subfolder of the volume: the app wipes TMP_DIR on boot (EBUSY on a mount point)
@@ -30,6 +42,11 @@ services:
       MAX_FILE_SIZE_MB: ${MAX_FILE_SIZE_MB:-2048}
       MIN_FREE_DISK_MB: ${MIN_FREE_DISK_MB:-1024}
       ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+      MAX_QUEUE: ${MAX_QUEUE:-30}
+      JOB_RATE_LIMIT: ${JOB_RATE_LIMIT:-20}
+      JOB_RATE_WINDOW_MIN: ${JOB_RATE_WINDOW_MIN:-10}
+      YTDLP_POT_URL: http://pot:4416
       PORT: "8080"
       TZ: ${TZ:-Asia/Bangkok}
     ports:

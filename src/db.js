@@ -85,6 +85,26 @@ export async function createJob({ id, url, format, quality }) {
   return rows[0];
 }
 
+/** Jobs waiting or running right now (used for the queue cap). */
+export async function countActiveJobs() {
+  const { rows } = await q(
+    `SELECT count(*)::int AS n FROM jobs WHERE status IN ('queued', 'processing')`,
+  );
+  return Number(rows[0]?.n ?? 0);
+}
+
+/** Same source + format + quality already queued/running, if any. */
+export async function findActiveDuplicate({ url, format, quality }) {
+  const { rows } = await q(
+    `SELECT ${COLUMNS} FROM jobs
+      WHERE url = $1 AND format = $2 AND quality = $3
+        AND status IN ('queued', 'processing')
+      ORDER BY created_at LIMIT 1`,
+    [url, format, quality],
+  );
+  return rows[0] ?? null;
+}
+
 export async function listJobs(limit = 100) {
   const { rows } = await q(
     `SELECT ${COLUMNS} FROM jobs ORDER BY created_at DESC LIMIT $1`,

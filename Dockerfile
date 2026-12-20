@@ -1,9 +1,11 @@
 FROM node:22-bookworm-slim
 
 # ffmpeg for transcoding, python3 for yt-dlp, curl for healthchecks
+# bgutil-ytdlp-pot-provider: yt-dlp plugin that fetches YouTube PO tokens
+# from the optional `pot` sidecar (see docker-compose.yml).
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ffmpeg python3 python3-pip ca-certificates \
- && pip3 install --no-cache-dir --break-system-packages -U yt-dlp \
+ && pip3 install --no-cache-dir --break-system-packages -U yt-dlp bgutil-ytdlp-pot-provider==2.0.2 \
  && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -75,7 +75,13 @@ installed. To use a real server instead:
 | `MAX_DURATION_MIN` | `180` | Reject clips longer than this (minutes; `0` = no limit) |
 | `MAX_FILE_SIZE_MB` | `2048` | Reject output files larger than this (MB; `0` = no limit) |
 | `MIN_FREE_DISK_MB` | `1024` | Refuse to start a job when the temp disk has less free space than this (MB; `0` = no check) |
-| `ALLOWED_HOSTS` | – | Comma-separated source domains (subdomains included), e.g. `youtube.com,youtu.be`. Empty = any public URL yt-dlp supports |
+| `ALLOWED_HOSTS` | – | Comma-separated source domains (subdomains included), e.g. `youtube.com,youtu.be,...`. Empty = any public URL yt-dlp supports |
+| `WORKER_CONCURRENCY` | `2` | Number of jobs that can convert at the same time |
+| `MAX_QUEUE` | `30` | Maximum queued + running jobs; new submits get `429` when full (`0` = no cap) |
+| `JOB_RATE_LIMIT` | `20` | Max new jobs per client IP per window (`0` = no limit) |
+| `JOB_RATE_WINDOW_MIN` | `10` | Rate-limit window in minutes |
+| `YTDLP_POT_URL` | – | Base URL of the `bgutil-ytdlp-pot-provider` sidecar, e.g. `http://pot:4416` |
+| `YTDLP_YT_CLIENTS` | `default,tv_embedded,android_vr,ios` | YouTube player clients tried in order when a bot check hits |
 
 ## API
 
@@ -96,6 +102,8 @@ installed. To use a real server instead:
 - One job runs at a time; extra jobs wait in the queue (the UI shows each job's queue position).
 - Deleting a queued or running job cancels it and kills its yt-dlp/ffmpeg process. Failed jobs have a "ลองใหม่" (retry) button.
 - Live streams are rejected. The worker checks duration, estimated and real file size, and free disk space before it keeps a file. The Docker image runs as the unprivileged `node` user.
+- `docker-compose.yml` runs a `pot` sidecar (bgutil-ytdlp-pot-provider) for YouTube PO tokens; the worker retries with other YouTube player clients when a bot check hits. A `cookies.txt` (`YTDLP_COOKIES`) is still the most reliable fix for flagged IPs.
+- Multi-user safety: the queue accepts several platforms from any client, runs `WORKER_CONCURRENCY` jobs at once, rejects duplicates of a job that is already waiting/running, caps queue length and limits submits per IP.
 - When a job finishes, the browser downloads it automatically (toggle "ดาวน์โหลดอัตโนมัติเมื่อแปลงเสร็จ" in the UI; the preference is kept in `localStorage`). Job rows show a thumbnail when the extractor provides one.
 - A finished job can be downloaded **once**. Afterwards the file is gone — press "แปลงใหม่"
   (convert again) in the list to recreate it from the same URL, format and quality.
@@ -216,7 +224,13 @@ DB_DRIVER=pglite TMP_DIR=./tmp npm start   # Postgres แบบ embedded (PGlite
 | `MAX_DURATION_MIN` | `180` | ปฏิเสธคลิปที่ยาวเกิน (นาที; `0` = ไม่จำกัด) |
 | `MAX_FILE_SIZE_MB` | `2048` | ปฏิเสธไฟล์ที่ใหญ่เกิน (MB; `0` = ไม่จำกัด) |
 | `MIN_FREE_DISK_MB` | `1024` | ไม่เริ่มงานถ้าดิสก์ชั่วคราวเหลือว่างต่ำกว่านี้ (MB; `0` = ไม่เช็ค) |
-| `ALLOWED_HOSTS` | – | โดเมนต้นทางที่อนุญาต คั่นด้วย `,` (รวมโดเมนย่อย) เช่น `youtube.com,youtu.be` — เว้นว่าง = รับทุกเว็บที่ yt-dlp รองรับ |
+| `ALLOWED_HOSTS` | – | โดเมนต้นทางที่อนุญาต คั่นด้วย `,` (รวมโดเมนย่อย) เช่น `youtube.com,youtu.be,...` — เว้นว่าง = รับทุกเว็บที่ yt-dlp รองรับ |
+| `WORKER_CONCURRENCY` | `2` | จำนวนงานที่แปลงพร้อมกัน |
+| `MAX_QUEUE` | `30` | จำนวนงานรอ+กำลังทำสูงสุด (เกินแล้วได้ `429`; `0` = ไม่จำกัด) |
+| `JOB_RATE_LIMIT` | `20` | จำนวนงานใหม่สูงสุดต่อ IP ต่อช่วงเวลา (`0` = ไม่จำกัด) |
+| `JOB_RATE_WINDOW_MIN` | `10` | ช่วงเวลาของ rate limit (นาที) |
+| `YTDLP_POT_URL` | – | URL ของ sidecar `bgutil-ytdlp-pot-provider` เช่น `http://pot:4416` |
+| `YTDLP_YT_CLIENTS` | `default,tv_embedded,android_vr,ios` | รายชื่อ YouTube player client ที่ลองเรียงลำดับเมื่อเจอ bot check |
 
 ### ข้อควรรู้
 

@@ -5,8 +5,10 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import {
   clearExpiredFiles,
+  countActiveJobs,
   createJob,
   expiredFileJobs,
+  findActiveDuplicate,
   getJob,
   initDb,
   listJobs,
@@ -30,6 +32,39 @@ const ALLOWED_HOSTS = (process.env.ALLOWED_HOSTS ?? '')
   .split(',')
   .map((h) => h.trim().toLowerCase().replace(/^\.+/, ''))
   .filter(Boolean);
+
+// Public-service guards: queue cap and per-IP submit rate.
+const MAX_QUEUE = Math.max(0, Number(process.env.MAX_QUEUE ?? 30));
+const RATE_LIMIT_MAX = Math.max(0, Number(process.env.JOB_RATE_LIMIT ?? 20));
+const RATE_LIMIT_WINDOW_MS = Math.max(1, Number(process.env.JOB_RATE_WINDOW_MIN ?? 10)) * 60_000;
+const rateBuckets = new Map(); // ip → timestamps of accepted jobs
+
+function clientIp(req) {
+  const cf = req.headers['cf-connecting-ip'];
+  if (typeof cf === 'string' && cf) return cf.trim();
+  const xff = req.headers['x-forwarded-for'];
+  if (typeof xff === 'string' && xff) return xff.split(',')[0].trim();
+  return req.socket.remoteAddress ?? 'unknown';
+}
+
+/** @returns {number} seconds to wait, or 0 when the request is allowed. */
+function rateLimitHit(ip) {
+  if (RATE_LIMIT_MAX <= 0) return 0;
+  const now = Date.now();
+  const recent = (rateBuckets.get(ip) ?? []).filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
+  if (recent.length >= RATE_LIMIT_MAX) {
+    rateBuckets.set(ip, recent);
+    return Math.max(1, Math.ceil((recent[0] + RATE_LIMIT_WINDOW_MS - now) / 1000));
+  }
+  recent.push(now);
+  rateBuckets.set(ip, recent);
+  if (rateBuckets.size > 5000) {
+    for (const [k, v] of rateBuckets) {
+      if (!v.length || now - v[v.length - 1] > RATE_LIMIT_WINDOW_MS) rateBuckets.delete(k);
+    }
+  }
+  return 0;
+}
 
 function hostAllowed(host) {
   if (ALLOWED_HOSTS.length === 0) return true;
@@ -119,8 +154,22 @@ app.post('/api/jobs', async (req, res, next) => {
 
     const format = FORMATS.has(req.body?.format) ? req.body.format : 'mp3';
     const quality = QUALITIES.has(String(req.body?.quality)) ? String(req.body.quality) : '1080';
+    const sourceUrl = url.toString();
 
-    const job = await createJob({ id: randomUUID(), url: url.toString(), format, quality });
+    // Asking again for the same thing that is already waiting/running is free.
+    const duplicate = await findActiveDuplicate({ url: sourceUrl, format, quality });
+    if (duplicate) return res.status(200).json(duplicate);
+
+    if (MAX_QUEUE > 0 && (await countActiveJobs()) >= MAX_QUEUE) {
+      return res.status(429).json({ error: 'คิวเต็ม กรุณารอให้งานเดิมเสร็จก่อน' });
+    }
+    const wait = rateLimitHit(clientIp(req));
+    if (wait > 0) {
+      res.setHeader('Retry-After', String(wait));
+      return res.status(429).json({ error: `ส่งงานบ่อยเกินไป — ลองใหม่ในอีก ${wait} วินาที` });
+    }
+
+    const job = await createJob({ id: randomUUID(), url: sourceUrl, format, quality });
     res.status(201).json(job);
   } catch (err) {
     next(err);
