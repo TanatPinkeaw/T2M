@@ -13,13 +13,18 @@ RUN npm install --omit=dev
 COPY src ./src
 COPY public ./public
 
+# TMP_DIR is a subfolder, not the volume root: the app wipes TMP_DIR on boot
+# and a mount point cannot be removed (EBUSY).
 ENV NODE_ENV=production \
     PORT=8080 \
-    TMP_DIR=/data/tmp
+    TMP_DIR=/data/tmp/work
 
-RUN mkdir -p /data/tmp
+RUN mkdir -p /data/tmp/work && chown -R node:node /data
 VOLUME ["/data/tmp"]
 EXPOSE 8080
+
+# Run as the unprivileged `node` user, not root.
+USER node
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
   CMD node -e "fetch('http://127.0.0.1:8080/api/jobs').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"

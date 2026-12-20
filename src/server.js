@@ -15,7 +15,7 @@ import {
   removeJob,
   requeueStaleJobs,
 } from './db.js';
-import { TMP_DIR, jobDir, startWorker } from './worker.js';
+import { TMP_DIR, cancelJob, jobDir, startWorker } from './worker.js';
 
 const PORT = Number(process.env.PORT ?? 8080);
 const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
@@ -24,6 +24,17 @@ const QUALITIES = new Set(['2160', '1440', '1080', '720', '480', '360']);
 const SWEEP_MS = 60_000;
 // Small grace period so a slow client can finish reading before the file vanishes.
 const DELETE_DELAY_MS = 2_000;
+// Optional source allowlist: comma-separated domains, subdomains included.
+// Empty = any public http(s) URL that yt-dlp supports.
+const ALLOWED_HOSTS = (process.env.ALLOWED_HOSTS ?? '')
+  .split(',')
+  .map((h) => h.trim().toLowerCase().replace(/^\.+/, ''))
+  .filter(Boolean);
+
+function hostAllowed(host) {
+  if (ALLOWED_HOSTS.length === 0) return true;
+  return ALLOWED_HOSTS.some((allowed) => host === allowed || host.endsWith(`.${allowed}`));
+}
 
 /** Only plain public http(s) URLs — keeps the extractor away from the LAN. */
 function parseSourceUrl(raw) {
@@ -102,6 +113,9 @@ app.post('/api/jobs', async (req, res, next) => {
   try {
     const url = parseSourceUrl(req.body?.url);
     if (!url) return res.status(400).json({ error: 'ลิงก์ไม่ถูกต้อง (ต้องเป็น http/https และไม่ใช่ที่อยู่ในวง LAN)' });
+    if (!hostAllowed(url.hostname.toLowerCase())) {
+      return res.status(400).json({ error: 'ลิงก์นี้ไม่อยู่ในรายการโดเมนที่อนุญาต' });
+    }
 
     const format = FORMATS.has(req.body?.format) ? req.body.format : 'mp3';
     const quality = QUALITIES.has(String(req.body?.quality)) ? String(req.body.quality) : '1080';
@@ -181,6 +195,8 @@ app.delete('/api/jobs/:id', async (req, res, next) => {
     const job = await getJob(req.params.id);
     if (!job) return res.status(404).json({ error: 'not found' });
     await removeJob(req.params.id);
+    // A running job keeps downloading unless its process is killed too.
+    cancelJob(req.params.id);
     await rm(jobDir(req.params.id), { recursive: true, force: true }).catch(() => {});
     res.status(204).end();
   } catch (err) {

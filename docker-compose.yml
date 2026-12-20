@@ -23,8 +23,13 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://tube2media:${POSTGRES_PASSWORD:-tube2media}@db:5432/tube2media
-      TMP_DIR: /data/tmp
+      # subfolder of the volume: the app wipes TMP_DIR on boot (EBUSY on a mount point)
+      TMP_DIR: /data/tmp/work
       FILE_TTL_MIN: ${FILE_TTL_MIN:-15}
+      MAX_DURATION_MIN: ${MAX_DURATION_MIN:-180}
+      MAX_FILE_SIZE_MB: ${MAX_FILE_SIZE_MB:-2048}
+      MIN_FREE_DISK_MB: ${MIN_FREE_DISK_MB:-1024}
+      ALLOWED_HOSTS: ${ALLOWED_HOSTS:-}
       PORT: "8080"
       TZ: ${TZ:-Asia/Bangkok}
     ports:

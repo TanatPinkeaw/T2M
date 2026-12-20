@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, stat, statfs } from 'node:fs/promises';
 import path from 'node:path';
 import { claimNextJob, completeJob, getJob, updateJob } from './db.js';
 
@@ -10,6 +10,11 @@ const FFMPEG_DIR = process.env.FFMPEG_PATH ?? '';
 const TMP_DIR = path.resolve(process.env.TMP_DIR ?? './tmp');
 const FILE_TTL_MIN = Math.max(0.02, Number(process.env.FILE_TTL_MIN ?? 15));
 const MAX_HEIGHT = new Set(['2160', '1440', '1080', '720', '480', '360']);
+// Safety caps so one huge or endless job cannot fill the disk. 0 disables a cap.
+const MAX_DURATION_MIN = Math.max(0, Number(process.env.MAX_DURATION_MIN ?? 180));
+const MAX_FILE_SIZE_MB = Math.max(0, Number(process.env.MAX_FILE_SIZE_MB ?? 2048));
+const MIN_FREE_DISK_MB = Math.max(0, Number(process.env.MIN_FREE_DISK_MB ?? 1024));
+const POSIX = process.platform !== 'win32';
 
 // yt-dlp needs an external JS runtime to solve YouTube's signature challenges.
 // Node 22+ can do the job and it is already present wherever this app runs —
@@ -45,6 +50,39 @@ function useProgressTemplate() {
 }
 
 export const jobDir = (id) => path.join(TMP_DIR, id);
+
+const runningJobs = new Set();
+const activeChildren = new Map(); // job id → yt-dlp child process
+const cancelledJobs = new Set();
+
+/** Stop a running job: kills the whole process group (yt-dlp + ffmpeg). */
+export function cancelJob(id) {
+  if (!runningJobs.has(id)) return false;
+  cancelledJobs.add(id);
+  const child = activeChildren.get(id);
+  if (child?.pid) {
+    try {
+      if (POSIX) process.kill(-child.pid, 'SIGTERM');
+      else child.kill();
+    } catch {
+      /* already gone */
+    }
+    const hard = setTimeout(() => {
+      try {
+        if (POSIX) process.kill(-child.pid, 'SIGKILL');
+        else child.kill('SIGKILL');
+      } catch {
+        /* already gone */
+      }
+    }, 3000);
+    hard.unref?.();
+  }
+  return true;
+}
+
+function checkCancelled(id) {
+  if (cancelledJobs.has(id)) throw new Error('ยกเลิกแล้ว');
+}
 
 /** Build the yt-dlp arguments for one job. Audio → MP3, video → MP4. */
 export function buildArgs(job) {
@@ -82,27 +120,75 @@ export function buildArgs(job) {
   return args;
 }
 
-function run(args, onLine) {
+function run(jobId, args, { onLine, collect = false } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(YTDLP, args, { windowsHide: true });
+    // Own process group on POSIX so a cancel can kill yt-dlp and ffmpeg together.
+    const child = spawn(YTDLP, args, { windowsHide: true, detached: POSIX });
+    activeChildren.set(jobId, child);
+    let stdoutAll = '';
     let stderr = '';
     let buffer = '';
     child.stdout.on('data', (chunk) => {
-      buffer += chunk.toString();
+      const text = chunk.toString();
+      if (collect) stdoutAll += text;
+      buffer += text;
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() ?? '';
-      for (const line of lines) onLine(line);
+      for (const line of lines) onLine?.(line);
     });
     child.stderr.on('data', (chunk) => {
       stderr += chunk.toString();
       if (stderr.length > 8000) stderr = stderr.slice(-8000);
     });
-    child.on('error', (err) => reject(Object.assign(err, { hint: 'yt-dlp not found' })));
+    const done = () => {
+      if (activeChildren.get(jobId) === child) activeChildren.delete(jobId);
+    };
+    child.on('error', (err) => {
+      done();
+      reject(Object.assign(err, { hint: 'yt-dlp not found' }));
+    });
     child.on('close', (code) => {
-      if (code === 0) resolve();
+      done();
+      if (cancelledJobs.has(jobId)) reject(new Error('ยกเลิกแล้ว'));
+      else if (code === 0) resolve(stdoutAll);
       else reject(new Error(lastMeaningful(stderr) || `yt-dlp exited with code ${code}`));
     });
   });
+}
+
+function probeArgs(job) {
+  const args = ['--no-playlist', '--no-color', '--skip-download', '--dump-single-json', '--retries', '2'];
+  if (process.env.YTDLP_COOKIES) args.push('--cookies', process.env.YTDLP_COOKIES);
+  args.push('--', job.url);
+  return args;
+}
+
+const toMB = (bytes) => Number((bytes / 1024 / 1024).toFixed(1));
+
+/** Refuse to start a job when the temp disk is nearly full. */
+async function ensureDiskSpace(needBytes = 0) {
+  if (MIN_FREE_DISK_MB <= 0) return;
+  const s = await statfs(TMP_DIR);
+  const freeMB = (Number(s.bavail) * Number(s.bsize)) / 1024 / 1024;
+  const floorMB = MIN_FREE_DISK_MB + needBytes / 1024 / 1024;
+  if (freeMB < floorMB) {
+    throw new Error(`ดิสก์เหลือว่าง ${Math.round(freeMB)} MB ไม่พอ (ต้องเหลืออย่างน้อย ${Math.round(floorMB)} MB)`);
+  }
+}
+
+/** Reject live streams and clips over the configured duration/size caps. */
+function checkLimits(info, job) {
+  const live = info?.is_live === true || info?.live_status === 'is_live' || info?.live_status === 'is_upcoming';
+  if (live) throw new Error('ไม่รองรับไลฟ์สด — รอให้จบก่อนแล้วค่อยแปลง');
+  const duration = Number(info?.duration);
+  if (MAX_DURATION_MIN > 0 && Number.isFinite(duration) && duration > MAX_DURATION_MIN * 60) {
+    throw new Error(`คลิปยาว ~${Math.max(1, Math.ceil(duration / 60))} นาที เกินเพดาน ${MAX_DURATION_MIN} นาที`);
+  }
+  const approx = Number(info?.filesize_approx) || 0;
+  if (job.format === 'mp4' && MAX_FILE_SIZE_MB > 0 && approx > MAX_FILE_SIZE_MB * 1024 * 1024) {
+    throw new Error(`ไฟล์คาดว่าจะใหญ่ ~${toMB(approx)} MB เกินเพดาน ${MAX_FILE_SIZE_MB} MB`);
+  }
+  return { approx };
 }
 
 function lastMeaningful(stderr) {
@@ -206,6 +292,21 @@ function downloadTracker() {
 
 async function processJob(job) {
   const dir = jobDir(job.id);
+  checkCancelled(job.id);
+  await ensureDiskSpace();
+
+  // Cheap metadata probe first: reject live streams and over-long clips
+  // before any media bytes are downloaded.
+  const probeOut = await run(job.id, probeArgs(job), { collect: true });
+  checkCancelled(job.id);
+  let probeInfo = null;
+  try {
+    probeInfo = JSON.parse(probeOut.trim().split(/\r?\n/).pop() ?? '');
+  } catch {
+    /* limits still apply after the download via info.json and the file size */
+  }
+  const { approx } = checkLimits(probeInfo, job);
+  if (approx > 0) await ensureDiskSpace(approx);
   await mkdir(dir, { recursive: true });
 
   // 2–90% ดาวน์โหลด · 90–99% รวม/แปลงไฟล์ · 100% ตอน done (completeJob)
@@ -291,7 +392,8 @@ async function processJob(job) {
   ticker.unref?.();
 
   try {
-    await run(buildArgs(job), onLine);
+    checkCancelled(job.id);
+    await run(job.id, buildArgs(job), { onLine });
   } finally {
     clearInterval(ticker);
   }
@@ -325,6 +427,14 @@ async function processJob(job) {
     }
   }
 
+  // Final caps on the real output (the probe estimate can be missing or wrong).
+  if (MAX_FILE_SIZE_MB > 0 && file.size > MAX_FILE_SIZE_MB * 1024 * 1024) {
+    throw new Error(`ไฟล์ใหญ่ ${toMB(file.size)} MB เกินเพดาน ${MAX_FILE_SIZE_MB} MB`);
+  }
+  if (MAX_DURATION_MIN > 0 && duration && duration > MAX_DURATION_MIN * 60) {
+    throw new Error(`คลิปยาว ~${Math.max(1, Math.ceil(duration / 60))} นาที เกินเพดาน ${MAX_DURATION_MIN} นาที`);
+  }
+
   await completeJob(job.id, {
     title,
     duration,
@@ -345,6 +455,7 @@ export function startWorker({ intervalMs = 1500 } = {}) {
     try {
       const job = await claimNextJob();
       if (job) {
+        runningJobs.add(job.id);
         try {
           await processJob(job);
         } catch (err) {
@@ -358,6 +469,9 @@ export function startWorker({ intervalMs = 1500 } = {}) {
             });
           }
           await rm(jobDir(job.id), { recursive: true, force: true }).catch(() => {});
+        } finally {
+          runningJobs.delete(job.id);
+          cancelledJobs.delete(job.id);
         }
       }
     } catch (err) {

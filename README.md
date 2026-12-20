@@ -72,6 +72,10 @@ installed. To use a real server instead:
 | `YTDLP_PATH` | `yt-dlp` | Path to the yt-dlp binary |
 | `FFMPEG_PATH` | – | ffmpeg folder, if it is not on `PATH` |
 | `YTDLP_COOKIES` | – | Path to a `cookies.txt` for restricted downloads |
+| `MAX_DURATION_MIN` | `180` | Reject clips longer than this (minutes; `0` = no limit) |
+| `MAX_FILE_SIZE_MB` | `2048` | Reject output files larger than this (MB; `0` = no limit) |
+| `MIN_FREE_DISK_MB` | `1024` | Refuse to start a job when the temp disk has less free space than this (MB; `0` = no check) |
+| `ALLOWED_HOSTS` | – | Comma-separated source domains (subdomains included), e.g. `youtube.com,youtu.be`. Empty = any public URL yt-dlp supports |
 
 ## API
 
@@ -90,6 +94,8 @@ installed. To use a real server instead:
 - Accepts any `http(s)` URL that yt-dlp supports, not just YouTube, and rejects LAN/private
   addresses as a basic SSRF guard.
 - One job runs at a time; extra jobs wait in the queue (the UI shows each job's queue position).
+- Deleting a queued or running job cancels it and kills its yt-dlp/ffmpeg process. Failed jobs have a "ลองใหม่" (retry) button.
+- Live streams are rejected. The worker checks duration, estimated and real file size, and free disk space before it keeps a file. The Docker image runs as the unprivileged `node` user.
 - When a job finishes, the browser downloads it automatically (toggle "ดาวน์โหลดอัตโนมัติเมื่อแปลงเสร็จ" in the UI; the preference is kept in `localStorage`). Job rows show a thumbnail when the extractor provides one.
 - A finished job can be downloaded **once**. Afterwards the file is gone — press "แปลงใหม่"
   (convert again) in the list to recreate it from the same URL, format and quality.
@@ -207,6 +213,10 @@ DB_DRIVER=pglite TMP_DIR=./tmp npm start   # Postgres แบบ embedded (PGlite
 | `YTDLP_PATH`     | `yt-dlp`                                     | path ของ yt-dlp                   |
 | `FFMPEG_PATH`    | –                                            | โฟลเดอร์ ffmpeg ถ้าไม่อยู่ใน PATH |
 | `YTDLP_COOKIES`  | –                                            | path ของ `cookies.txt`            |
+| `MAX_DURATION_MIN` | `180` | ปฏิเสธคลิปที่ยาวเกิน (นาที; `0` = ไม่จำกัด) |
+| `MAX_FILE_SIZE_MB` | `2048` | ปฏิเสธไฟล์ที่ใหญ่เกิน (MB; `0` = ไม่จำกัด) |
+| `MIN_FREE_DISK_MB` | `1024` | ไม่เริ่มงานถ้าดิสก์ชั่วคราวเหลือว่างต่ำกว่านี้ (MB; `0` = ไม่เช็ค) |
+| `ALLOWED_HOSTS` | – | โดเมนต้นทางที่อนุญาต คั่นด้วย `,` (รวมโดเมนย่อย) เช่น `youtube.com,youtu.be` — เว้นว่าง = รับทุกเว็บที่ yt-dlp รองรับ |
 
 ### ข้อควรรู้
 

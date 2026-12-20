@@ -167,12 +167,12 @@ function row(job, queuePos) {
     a.href = `/api/jobs/${job.id}/file`;
     a.textContent = 'ดาวน์โหลด';
     actions.append(a);
-  } else if (job.status === 'done') {
+  } else if (job.status === 'done' || job.status === 'error') {
     const again = document.createElement('button');
     again.className = 'again';
     again.type = 'button';
     again.dataset.id = job.id;
-    again.textContent = 'แปลงใหม่';
+    again.textContent = job.status === 'error' ? 'ลองใหม่' : 'แปลงใหม่';
     actions.append(again);
   }
 
@@ -180,7 +180,7 @@ function row(job, queuePos) {
   del.className = 'del';
   del.type = 'button';
   del.dataset.id = job.id;
-  del.title = 'ลบงานนี้ออกจากรายการ';
+  del.title = job.status === 'processing' || job.status === 'queued' ? 'ยกเลิกงานนี้' : 'ลบงานนี้ออกจากรายการ';
   del.textContent = '✕';
   actions.append(del);
 
