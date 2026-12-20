@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark" />
-    <meta name="theme-color" content="#0a0a0b" />
+    <meta name="theme-color" content="#140a33" />
     <title>T2M · Tube2Media</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -15,25 +15,32 @@
     <link rel="stylesheet" href="/style.css" />
     <link
       rel="icon"
-      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='6' fill='%230a0a0b'/><text x='32' y='43' text-anchor='middle' font-family='Anton,Impact,sans-serif' font-size='30' fill='%23f3c444'>T2M</text></svg>"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><defs><linearGradient id='g' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='%23ffd166'/><stop offset='.5' stop-color='%23ff8a3d'/><stop offset='1' stop-color='%23ff3d9a'/></linearGradient></defs><rect width='64' height='64' rx='14' fill='%23140a33'/><text x='32' y='43' text-anchor='middle' font-family='Anton,Impact,sans-serif' font-size='30' fill='url(%23g)'>T2M</text></svg>"
     />
   </head>
   <body>
     <main>
-      <header>
-        <div class="plate">
-          <h1 class="wordmark">
-            <span class="ring" aria-hidden="true">T2M</span>
-            <span class="hairline" aria-hidden="true">T2M</span>
-            <span class="fill">T2M</span>
-          </h1>
+      <header class="hero">
+        <div class="hero-copy">
+          <div class="band">
+            <span class="eyebrow">Homelab · Self-hosted</span>
+            <span class="rule"></span>
+          </div>
+          <div class="plate">
+            <h1 class="wordmark" aria-label="T2M">
+              <span class="ring" aria-hidden="true">T2M</span>
+              <span class="hairline" aria-hidden="true">T2M</span>
+              <span class="fill">T2M</span>
+            </h1>
+          </div>
+          <p class="chrome">Tube2Media</p>
+          <p class="sub">
+            แปลงคลิปเป็น MP3 / MP4 แล้วดาวน์โหลดกลับทันที — ไฟล์ไม่ค้างบนเครื่อง
+          </p>
         </div>
-        <p class="chrome">Tube2Media</p>
-        <div class="band">
-          <span class="eyebrow">Homelab · Self-hosted</span>
-          <span class="rule"></span>
-        </div>
-        <p class="sub">แปลงคลิปเป็น MP3 / MP4 แล้วดาวน์โหลดกลับทันที — ไฟล์ไม่ค้างบนเครื่อง</p>
+        <figure class="postcard" aria-hidden="true">
+          <img src="/img/vice-hero.jpg" alt="" width="1000" height="1400" />
+        </figure>
       </header>
 
       <form id="form" autocomplete="off">
@@ -86,6 +93,10 @@
         <ul id="list"></ul>
         <p class="empty" id="empty">ยังไม่มีงาน — วางลิงก์ด้านบนแล้วกด “แปลงไฟล์”</p>
       </section>
+
+      <p class="credit">
+        ภาพประกอบ: Luise and Nic · Denys Kostyuchenko — Unsplash
+      </p>
     </main>
     <script src="/app.js" type="module"></script>
   </body>
