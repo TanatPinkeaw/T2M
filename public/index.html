@@ -13,7 +13,7 @@
       href="https://fonts.googleapis.com/css2?family=Anton&family=Cascadia+Code:ital,wght@0,200..700;1,200..700&family=Mitr:wght@500;600;700&family=Noto+Sans+Thai:wght@400;500;600&display=swap"
       rel="stylesheet"
     />
-    <link rel="stylesheet" href="/style.css?v=4" />
+    <link rel="stylesheet" href="/style.css?v=5" />
     <link
       rel="icon"
       href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><defs><linearGradient id='g' x1='0' y1='0' x2='0' y2='1'><stop offset='0' stop-color='%23ffd166'/><stop offset='.5' stop-color='%23ff8a3d'/><stop offset='1' stop-color='%23ff3d9a'/></linearGradient></defs><rect width='64' height='64' rx='14' fill='%23140a33'/><text x='32' y='43' text-anchor='middle' font-family='Anton,Impact,sans-serif' font-size='30' fill='url(%23g)'>T2M</text></svg>"
@@ -21,6 +21,10 @@
   </head>
   <body>
     <main>
+      <div id="sessionBanner" class="session-banner" role="alert" hidden>
+        <span>เซสชันหมดอายุ — กรุณาโหลดหน้าใหม่เพื่อเข้าสู่ระบบอีกครั้ง</span>
+        <button type="button" id="reloadSession">โหลดหน้าใหม่</button>
+      </div>
       <header class="hero">
         <div class="hero-copy">
           <div class="band">
@@ -142,6 +146,6 @@
         ภาพประกอบ: Luise and Nic · Denys Kostyuchenko — Unsplash
       </p>
     </main>
-    <script src="/app.js?v=6" type="module"></script>
+    <script src="/app.js?v=7" type="module"></script>
   </body>
 </html>

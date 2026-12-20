@@ -1,7 +1,7 @@
 /* Minimal service worker: network first, fall back to the cached shell when offline.
    Never caches /api responses (jobs are private and must stay fresh). */
-const CACHE = 't2m-shell-v3';
-const SHELL = ['/', '/style.css?v=4', '/app.js?v=6', '/img/vice-hero.jpg', '/img/vice-skyline.jpg'];
+const CACHE = 't2m-shell-v5';
+const SHELL = ['/', '/style.css?v=5', '/app.js?v=7', '/img/vice-hero.jpg', '/img/vice-skyline.jpg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -25,7 +25,10 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = new URL(req.url);
-  if (req.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
+  // Never intercept page navigations: Cloudflare Access answers an expired
+  // session with a redirect to its login page, which only the browser can
+  // follow correctly (a service worker fetch would see an opaqueredirect).
+  if (req.method !== 'GET' || req.mode === 'navigate' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
   event.respondWith(
     fetch(req)
       .then((res) => {

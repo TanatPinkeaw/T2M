@@ -14,8 +14,58 @@ const forgetBtn = document.getElementById('forget');
 const startInput = document.getElementById('start');
 const endInput = document.getElementById('end');
 const turnstileWrap = document.getElementById('turnstile');
+const sessionBanner = document.getElementById('sessionBanner');
+const reloadSessionBtn = document.getElementById('reloadSession');
 
 const state = new Map(); // job id → last known job
+
+/* ---- Cloudflare Access session handling ---- */
+let sessionExpired = false;
+let eventSource = null;
+
+class SessionExpiredError extends Error {
+  constructor() {
+    super('เซสชันหมดอายุ — โหลดหน้าใหม่เพื่อเข้าสู่ระบบอีกครั้ง');
+    this.name = 'SessionExpiredError';
+    this.sessionExpired = true;
+  }
+}
+
+function markSessionExpired() {
+  if (sessionExpired) return;
+  sessionExpired = true;
+  if (sessionBanner) sessionBanner.hidden = false;
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
+  }
+  reloadSessionBtn?.focus();
+}
+
+reloadSessionBtn?.addEventListener('click', () => location.reload());
+
+/**
+ * fetch for /api/* that notices an expired Cloudflare Access session. Access
+ * answers with a redirect to its login page (or sometimes an HTML login page);
+ * redirect:'manual' exposes a redirect as an opaqueredirect response instead of
+ * a rejected CORS request, and the content-type check catches HTML bodies.
+ */
+async function apiFetch(url, options = {}) {
+  if (sessionExpired) throw new SessionExpiredError();
+  const res = await fetch(url, { ...options, redirect: 'manual' });
+  const ctype = (res.headers.get('content-type') ?? '').toLowerCase();
+  const expired =
+    res.type === 'opaqueredirect' ||
+    res.status === 0 ||
+    res.status === 401 ||
+    (res.status === 403 && !ctype.includes('application/json')) ||
+    (res.status !== 204 && !ctype.includes('application/json'));
+  if (expired) {
+    markSessionExpired();
+    throw new SessionExpiredError();
+  }
+  return res;
+}
 
 /** "90" | "1:30" | "01:02:03" → seconds; undefined when empty, null when invalid. */
 function parseTime(raw) {
@@ -124,7 +174,7 @@ function withTurnstile(payload) {
 
 async function loadConfig() {
   try {
-    const res = await fetch('/api/config');
+    const res = await apiFetch('/api/config');
     if (!res.ok) return;
     const cfg = await res.json();
     if (cfg.turnstileSiteKey) initTurnstile(cfg.turnstileSiteKey);
@@ -145,7 +195,7 @@ form.addEventListener('change', (e) => {
 });
 
 async function createJob(payload) {
-  const res = await fetch('/api/jobs', {
+  const res = await apiFetch('/api/jobs', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
@@ -208,6 +258,13 @@ form.addEventListener('submit', async (e) => {
 });
 
 list.addEventListener('click', async (e) => {
+  const dl = e.target.closest('.dl');
+  if (dl && sessionExpired) {
+    e.preventDefault();
+    hint.textContent = 'เซสชันหมดอายุ — โหลดหน้าใหม่ก่อนดาวน์โหลด';
+    return;
+  }
+
   const again = e.target.closest('.again');
   if (again) {
     const job = state.get(again.dataset.id);
@@ -243,8 +300,13 @@ list.addEventListener('click', async (e) => {
   const btn = e.target.closest('.del');
   if (btn) {
     btn.disabled = true;
-    await fetch(`/api/jobs/${btn.dataset.id}`, { method: 'DELETE' });
-    await refresh();
+    try {
+      await apiFetch(`/api/jobs/${btn.dataset.id}`, { method: 'DELETE' });
+      await refresh();
+    } catch (err) {
+      hint.textContent = err.message;
+      btn.disabled = false;
+    }
   }
 });
 
@@ -252,12 +314,14 @@ forgetBtn?.addEventListener('click', async () => {
   if (!confirm('ล้างงานทั้งหมดของเบราว์เซอร์นี้ และออกคุกกี้ใหม่?')) return;
   forgetBtn.disabled = true;
   try {
-    const res = await fetch('/api/jobs', { method: 'DELETE' });
+    const res = await apiFetch('/api/jobs', { method: 'DELETE' });
     if (!res.ok) throw new Error('delete failed');
     await refresh();
     hint.textContent = 'ล้างประวัติและออกคุกกี้ใหม่แล้ว';
-  } catch {
-    hint.textContent = 'ล้างประวัติไม่สำเร็จ — ลองใหม่อีกครั้ง';
+  } catch (err) {
+    hint.textContent = err.sessionExpired
+      ? 'เซสชันหมดอายุ — โหลดหน้าใหม่ก่อน'
+      : 'ล้างประวัติไม่สำเร็จ — ลองใหม่อีกครั้ง';
   } finally {
     forgetBtn.disabled = false;
   }
@@ -456,6 +520,7 @@ function rememberAuto(id) {
 }
 
 function startDownload(job) {
+  if (sessionExpired) return;
   const a = document.createElement('a');
   a.href = `/api/jobs/${job.id}/file`;
   a.download = '';
@@ -483,11 +548,11 @@ function applyJobs(jobs) {
 
 async function refresh() {
   try {
-    const res = await fetch('/api/jobs');
+    const res = await apiFetch('/api/jobs');
     if (!res.ok) return;
     applyJobs(await res.json());
   } catch {
-    /* server restarting — try again on next event/tick */
+    /* server restarting or session expired — banner/tick handles it */
   }
 }
 
@@ -496,6 +561,7 @@ let sseOpen = false;
 function connectEvents() {
   if (!('EventSource' in window)) return;
   const es = new EventSource('/api/events');
+  eventSource = es;
   es.addEventListener('jobs', (e) => {
     sseOpen = true;
     try {
@@ -509,6 +575,9 @@ function connectEvents() {
   };
   es.onerror = () => {
     sseOpen = false; // EventSource reconnects by itself
+    // The session may have expired (or the server restarted): probe once so an
+    // Access login redirect shows the banner quickly instead of after 10s.
+    if (!sessionExpired) setTimeout(refresh, 1500);
   };
   setInterval(() => {
     if (!sseOpen) refresh();

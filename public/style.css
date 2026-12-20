@@ -492,6 +492,48 @@ button#submit:disabled {
   color: #bda9e4;
 }
 
+/* ---------- session expired banner (Cloudflare Access) ---------- */
+.session-banner {
+  position: sticky;
+  top: 10px;
+  z-index: 60;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin: 0 0 20px;
+  padding: 12px 16px;
+  background: linear-gradient(90deg, rgba(255, 77, 109, 0.94), rgba(170, 28, 76, 0.94));
+  border: 2px solid rgba(10, 5, 32, 0.85);
+  border-radius: 12px;
+  color: #fff4fb;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  font-weight: 600;
+}
+
+.session-banner[hidden] {
+  display: none;
+}
+
+.session-banner button {
+  padding: 7px 16px;
+  background: var(--sunset-flat);
+  border: 2px solid rgba(10, 5, 32, 0.9);
+  border-radius: 10px;
+  color: #22081f;
+  font-family: var(--font-display);
+  font-size: 14px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  box-shadow: 0 3px 0 #9c1458;
+}
+
+.session-banner button:hover {
+  filter: brightness(1.08);
+}
+
 /* ---------- queue: mission list ---------- */
 
 .queue {
